@@ -91,6 +91,8 @@ def check_app(signing, app, version):
         kinds = output_of("lipo", "-archs", app / "Contents/MacOS" / program).split()
         if sorted(kinds) != ["arm64", "x86_64"]:
             raise ValueError(f"{program} is only for {kinds}")
+        if str(Path.home()).encode() in (app / "Contents/MacOS" / program).read_bytes():
+            raise ValueError(f"{program} contains paths of this Mac")
 
 
 def check_mac_archives(signing, files, version):
@@ -106,9 +108,12 @@ def check_mac_archives(signing, files, version):
 
 def build_mac(signing, files, version):
     target = ROOT / "target"
+    # Programs contain the paths they were built from. Those of this Mac are nobody's business.
+    neutral = [f"--remap-path-prefix={ROOT}=/litterbox", f"--remap-path-prefix={Path.home()}=/build"]
     subprocess.run(["npm", "run", "tauri", "--", "build", "--bundles", "app", "--target",
                     "universal-apple-darwin", "--", "--locked"], cwd=ROOT / "desktop",
-                   env={**os.environ, "CARGO_TARGET_DIR": str(target)}, check=True)
+                   env={**os.environ, "CARGO_TARGET_DIR": str(target),
+                        "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(neutral)}, check=True)
     app = target / "universal-apple-darwin/release/bundle/macos/LitterBox.app"
     files.folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="litterbox-release-") as folder:
@@ -124,8 +129,8 @@ def build_mac(signing, files, version):
     signing.run("xcrun", "stapler", "staple", app)
     # Pack again, now with Apple's ticket inside.
     signing.run(*pack)
-    signing.run("tar", "--no-xattrs", "--no-mac-metadata", "-czf", files.mac_update, "-C", app.parent,
-                app.name)
+    signing.run("tar", "--no-xattrs", "--no-mac-metadata", "--uid", "0", "--gid", "0", "--uname",
+                "", "--gname", "", "-czf", files.mac_update, "-C", app.parent, app.name)
     check_mac_archives(signing, files, version)
     print(f"Signed and notarized: {files.mac}")
 
@@ -236,8 +241,22 @@ def draft(signing, files, version, notes):
                     *map(str, files.all)], check=True)
 
 
+def numbers(version):
+    return tuple(map(int, version.removeprefix("v").split(".")))
+
+
 def publish(signing, files, version):
     tag = f"v{version}"
+    releases = json.loads(output_of("gh", "release", "list", "-R", REPOSITORY, "--json", "tagName,isDraft"))
+    if {"tagName": tag, "isDraft": True} not in releases:
+        raise ValueError(f"There is no draft for {version}")
+    published = [release["tagName"] for release in releases if not release["isDraft"]]
+    if any(numbers(other) >= numbers(version) for other in published):
+        raise ValueError(f"{version} is not newer than what is published: {', '.join(published)}")
+    target = output_of("gh", "release", "view", tag, "-R", REPOSITORY, "--json", "targetCommitish", "--jq",
+                       ".targetCommitish")
+    if target != output_of("git", "rev-parse", "HEAD"):
+        raise ValueError(f"The draft is for {target}, not for the commit that is checked out")
     with tempfile.TemporaryDirectory(prefix="litterbox-draft-") as folder:
         subprocess.run(["gh", "release", "download", tag, "-R", REPOSITORY, "--dir", folder], check=True)
         found = {path.name: hashlib.sha256(path.read_bytes()).digest() for path in Path(folder).iterdir()}

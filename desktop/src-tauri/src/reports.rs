@@ -3,13 +3,11 @@
 use crate::state::{App, lock};
 use anyhow::{Context, Result, bail, ensure};
 use litterbox_core::{human, now, places, settings::Settings, volumes};
-use regex_lite::Regex;
 use reqwest::{StatusCode, blocking::Client};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{fmt::Write, time::Duration};
-use sysinfo::System;
 use tauri::{AppHandle, Manager};
 
 const SERVICE: &str = "https://issue-intake.firefungames.workers.dev/v1";
@@ -36,11 +34,14 @@ pub fn details(app: &AppHandle) -> Result<Details> {
     Ok(Details {
         version: app.package_info().version.to_string(),
         system: litterbox_core::system(),
-        diagnostics: diagnostics(app)?,
+        // Damaged files are a reason to report something, so they may not get in the way.
+        diagnostics: diagnostics(app).unwrap_or_else(|error| {
+            format!("Not available{}\n", error_codes(&format!("{error:#}")))
+        }),
     })
 }
 
-/// Only sizes, choices, and problems without paths or names.
+/// Only sizes and choices, and where problems are. Messages can hold names and paths, so they stay out.
 fn diagnostics(app: &AppHandle) -> Result<String> {
     let state = app.state::<App>();
     let settings = Settings::load(&state.store)?;
@@ -76,47 +77,19 @@ fn diagnostics(app: &AppHandle) -> Result<String> {
             human(volume.total),
         )?;
     }
-    let mut names: Vec<String> = volumes.into_iter().map(|volume| volume.name).collect();
-    names.extend(
-        ["USER", "USERNAME"]
-            .iter()
-            .filter_map(|name| std::env::var(name).ok()),
-    );
-    names.extend(System::host_name());
     for (area, problem) in &*lock(&state.problems) {
-        writeln!(text, "Problem ({area:?}): {}", redact(problem, &names))?;
+        writeln!(text, "Problem: {area:?}{}", error_codes(problem))?;
     }
     Ok(text)
 }
 
-/// Removes paths and names from a message. Paths can contain anything, so all that follows the
-/// start of one goes too, except for the reason at the end.
-fn redact(message: &str, names: &[String]) -> String {
-    let path = Regex::new(r"[/~\\]|[A-Za-z]:\\").expect("this pattern is valid");
-    let mut text = String::new();
-    for line in message.lines() {
-        match path.find(line) {
-            None => text += line,
-            Some(found) => {
-                text += &line[..found.start()];
-                text += "[path]";
-                let reason = line[found.start()..].rsplit_once(": ");
-                if let Some((_, reason)) = reason.filter(|(_, reason)| !path.is_match(reason)) {
-                    text += ": ";
-                    text += reason;
-                }
-            }
-        }
-        text.push(' ');
-    }
-    for name in names.iter().filter(|name| !name.trim().is_empty()) {
-        let name = Regex::new(&format!("(?i){}", regex_lite::escape(name.trim())));
-        text = name
-            .expect("an escaped name is a valid pattern")
-            .replace_all(&text, "[name]")
-            .into_owned();
-    }
-    text.trim_end().into()
+/// The system's error numbers in a message, which say a lot and give nothing away.
+fn error_codes(message: &str) -> String {
+    let codes = message.split("(os error ").skip(1).filter_map(|rest| {
+        let (code, _) = rest.split_once(')')?;
+        code.parse::<i32>().ok()
+    });
+    codes.map(|code| format!(", os error {code}")).collect()
 }
 
 #[derive(Deserialize)]
@@ -142,11 +115,17 @@ pub fn send(app: &AppHandle, report: &Report) -> Result<()> {
     let mut refusal = Refusal::default();
     // The service may reject a challenge that got too old, and a new one is free.
     for _ in 0..2 {
-        let answer = client.get(format!("{SERVICE}/challenge")).send();
-        let answer = answer
-            .and_then(|answer| answer.error_for_status()?.json())
-            .context("Cannot reach the report service. Try again later");
-        let Challenge { token, difficulty } = answer?;
+        let answer = client
+            .get(format!("{SERVICE}/challenge"))
+            .send()
+            .context("Cannot reach the report service. Try again later")?;
+        let status = answer.status();
+        if !status.is_success() {
+            return Err(refused(status, &answer.json().unwrap_or_default()));
+        }
+        let Challenge { token, difficulty } = answer
+            .json()
+            .context("The report service gave an unexpected answer. Try again later")?;
         let answer = client
             .post(format!("{SERVICE}/reports"))
             .json(&json!({
@@ -169,11 +148,8 @@ pub fn send(app: &AppHandle, report: &Report) -> Result<()> {
         let status = answer.status();
         // Something in between may answer with a page instead.
         refusal = answer.json().unwrap_or_default();
-        match (status, refusal.error.as_str()) {
-            // The very same report arrived before.
-            (_, "duplicate_report") => return Ok(()),
-            (_, "invalid_challenge") => (),
-            _ => return Err(refused(status, &refusal)),
+        if refusal.error != "invalid_challenge" {
+            return Err(refused(status, &refusal));
         }
     }
     Err(refused(StatusCode::BAD_REQUEST, &refusal))
@@ -214,30 +190,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reports_hold_no_paths_or_names() {
-        let names = ["Sam's Backup".to_string(), "sam".into(), String::new()];
-        let clean = |message| redact(message, &names);
+    fn keeps_only_error_numbers_from_messages() {
+        let message = "Cannot read /Users/sam/My (os error x)/a: Permission denied (os error 13)";
+        assert_eq!(error_codes(message), ", os error 13");
         assert_eq!(
-            clean("Cannot read /Users/sam/My: secret/plan.txt: Permission denied (os error 13)"),
-            "Cannot read [path]: Permission denied (os error 13)"
-        );
-        assert_eq!(
-            clean(r"Cannot open C:\Users\sam\x y.txt"),
-            "Cannot open [path]"
-        );
-        assert_eq!(
-            clean(r"Cannot open \\server\share: gone"),
-            "Cannot open [path]: gone"
-        );
-        assert_eq!(clean("Cannot move ~/a: to /b/c"), "Cannot move [path]");
-        assert_eq!(
-            clean("sam's backup is not connected"),
-            "[name] is not connected"
-        );
-        assert_eq!(clean("First\n/private/thing\nlast"), "First [path] last");
-        assert_eq!(
-            clean("A scan is already running"),
-            "A scan is already running"
+            error_codes("Sam's Records was disconnected during the scan"),
+            ""
         );
     }
 

@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use litterbox_core::{DAY, now, settings::Settings, update::Attempt};
 use semver::Version;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{sync::Mutex, time::Duration};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -18,6 +18,7 @@ const TIMEOUT: Duration = Duration::from_secs(300);
 /// Computers are often offline, so a failed check is tried again without bothering anyone.
 const RETRY: i64 = 3600;
 const WORRY: i64 = 3 * DAY;
+const CHECKED: &str = "update-check.json";
 
 #[derive(Default)]
 pub struct Updates {
@@ -25,7 +26,8 @@ pub struct Updates {
     checked: Mutex<Option<Checked>>,
 }
 
-#[derive(Clone, Serialize)]
+/// Kept in a file, because many computers are turned off every day.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Checked {
     at: i64,
     error: Option<String>,
@@ -52,6 +54,9 @@ pub fn status(app: &AppHandle) -> Status {
 
 pub fn start(app: &AppHandle) {
     state::settle(app, Area::Update, finished(app));
+    let state = app.state::<App>();
+    let checked = state::settle(app, Area::UpdateCheck, state.store.read(CHECKED));
+    *lock(&state.updates.checked) = checked.flatten();
     // A development build would replace itself with a release.
     if cfg!(debug_assertions) {
         return;
@@ -99,13 +104,19 @@ fn tick(app: &AppHandle) -> Result<()> {
     };
     let failed = Attempt::load(&state.store)?
         .is_some_and(|attempt| attempt.version == version && now() - attempt.at < DAY);
-    if failed || !windows::closed(app)? || lock(&state.scan).is_some() {
-        return Ok(());
-    }
-    if state.store.try_busy()?.is_none() || command_runs()? {
+    if failed || !idle(app)? {
         return Ok(());
     }
     install(app, false)
+}
+
+/// Nobody uses the app or its command, and updating was not turned off.
+fn idle(app: &AppHandle) -> Result<bool> {
+    let state = app.state::<App>();
+    Ok(Settings::load(&state.store)?.update_automatically
+        && windows::closed(app)?
+        && lock(&state.scan).is_none()
+        && !command_runs()?)
 }
 
 /// Asks GitHub for the newest release.
@@ -114,47 +125,57 @@ pub fn check(app: &AppHandle) -> Result<()> {
         let updater = app.updater_builder().timeout(TIMEOUT).build()?;
         updater.check().await
     });
-    let updates = &app.state::<App>().updates;
+    let state = app.state::<App>();
+    let updates = &state.updates;
     let result = result
         .map(|found| *lock(&updates.found) = found)
         .context("Cannot check for a new version");
     let at = now();
-    let failing_since = {
-        let mut checked = lock(&updates.checked);
-        let since = checked.as_ref().and_then(|last| last.failing_since);
-        let failing_since = result.is_err().then(|| since.unwrap_or(at));
-        *checked = Some(Checked {
-            at,
-            error: result.as_ref().err().map(|error| format!("{error:#}")),
-            failing_since,
-        });
-        failing_since
-    };
+    let since = lock(&updates.checked)
+        .as_ref()
+        .and_then(|last| last.failing_since);
+    let failing_since = result.is_err().then(|| since.unwrap_or(at));
+    let checked = Some(Checked {
+        at,
+        error: result.as_ref().err().map(|error| format!("{error:#}")),
+        failing_since,
+    });
+    let saved = state.store.write(CHECKED, &checked);
+    *lock(&updates.checked) = checked;
     let worry = match (&result, failing_since) {
         (Err(error), Some(since)) if at - since >= WORRY => {
             Err(anyhow::anyhow!("{error:#}. This has not worked for days"))
         }
-        _ => Ok(()),
+        _ => saved,
     };
     state::settle(app, Area::UpdateCheck, worry);
     state::changed(app);
     result
 }
 
-/// Installs the version that was found, and starts it. `window` opens its window too.
-pub fn install(app: &AppHandle, window: bool) -> Result<()> {
+/// Installs the version that was found, and starts it. `asked` means that a person is waiting for it,
+/// so its window opens too.
+pub fn install(app: &AppHandle, asked: bool) -> Result<()> {
     let state = app.state::<App>();
     let update = lock(&state.updates.found)
         .clone()
         .context("There is no new version")?;
+    // This also checks the signature.
+    let bytes = tauri::async_runtime::block_on(update.download(|_, _| {}, || {}));
     // Nothing may scan or clear while the programs are replaced.
-    let _busy = state.store.busy()?;
+    let _busy = if asked {
+        state.store.busy()?
+    } else {
+        // The download took a while, and someone may use the app again.
+        match state.store.try_busy()? {
+            Some(busy) if idle(app)? => busy,
+            _ => return Ok(()),
+        }
+    };
     Attempt::start(&state.store, &update.version)?;
-    let result = ensure_replaceable(window).and_then(|()| {
-        // This also checks the signature.
-        let bytes = tauri::async_runtime::block_on(update.download(|_, _| {}, || {}))
-            .context("Cannot download it")?;
-        replace(app, &update, &bytes, window)
+    let result = bytes.context("Cannot download it").and_then(|bytes| {
+        ensure_replaceable(asked)?;
+        replace(app, &update, &bytes, asked)
     });
     if let Err(error) = result {
         Attempt::fail(&state.store, &error)?;
@@ -215,9 +236,12 @@ fn replace(app: &AppHandle, update: &Update, bytes: &[u8], window: bool) -> Resu
     }
     // The new one would otherwise hand over to this one and quit.
     tauri_plugin_single_instance::destroy(app);
-    let status = open.status().context("Cannot start the new version")?;
-    if !status.success() {
-        bail!("It is installed, but did not start. Quit LitterBox and open it again");
+    if !open.status().is_ok_and(|status| status.success()) {
+        // Without `open` the new version starts too, only less neatly.
+        std::process::Command::new(std::env::current_exe()?)
+            .args((!window).then_some(crate::BACKGROUND))
+            .spawn()
+            .context("It is installed, but did not start. Quit LitterBox and open it again")?;
     }
     app.cleanup_before_exit();
     // Not `app.exit`, which would also remove what tells a second launch about the new one.

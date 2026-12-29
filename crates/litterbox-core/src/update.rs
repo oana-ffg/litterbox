@@ -16,6 +16,8 @@ pub const COMMAND: &str = "litterbox.exe";
 /// Quitting takes a moment.
 const QUIT: Duration = Duration::from_secs(60);
 const INSTALL: Duration = Duration::from_secs(180);
+/// A program that cannot run on this computer stops within moments.
+const STARTUP: Duration = Duration::from_secs(5);
 
 /// The newest installation that was started. It stays until that version runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,22 +66,28 @@ pub fn runs(program: &Path) -> Result<bool> {
 /// the command line program outside of `folder`.
 pub fn finish(store: &Store, folder: &Path, setup: &Path, window: bool) -> Result<()> {
     let app = folder.join(APP);
-    let result = wait_for_quit(&app).and_then(|()| replace(folder, || run_setup(setup)));
-    let recorded = match &result {
-        Ok(()) => Ok(()),
-        Err(error) => Attempt::fail(store, error),
-    };
-    let mut start = Command::new(&app);
-    if !window {
-        start.arg("--background");
+    let ready = wait_for_quit(&app).and_then(|()| {
+        // The app's own hold on this ended when it quit.
+        let busy = store.busy()?;
+        ensure!(
+            !runs(&folder.join(COMMAND))?,
+            "The litterbox command is in use"
+        );
+        Ok(busy)
+    });
+    let result = ready.and_then(|_busy| {
+        replace(
+            folder,
+            || run_setup(setup),
+            // The new app has to run before the old one goes.
+            || start(&app, window),
+        )
+    });
+    if let Err(error) = &result {
+        let recorded = Attempt::fail(store, error);
+        start(&app, window)?;
+        recorded?;
     }
-    start
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("Cannot start LitterBox again")?;
-    recorded?;
     result
 }
 
@@ -92,14 +100,41 @@ fn wait_for_quit(app: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A failed installer can leave one new and one old program, so the old ones are put back.
-fn replace(folder: &Path, install: impl FnOnce() -> Result<()>) -> Result<()> {
+fn start(app: &Path, window: bool) -> Result<()> {
+    let mut command = Command::new(app);
+    if !window {
+        command.arg("--background");
+    }
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("Cannot start LitterBox")?;
+    let started = Instant::now();
+    while started.elapsed() < STARTUP {
+        // It ends well when LitterBox already runs, and shows that one instead.
+        if let Some(status) = child.try_wait()? {
+            ensure!(status.success(), "LitterBox stopped right away ({status})");
+            return Ok(());
+        }
+        sleep(Duration::from_millis(200));
+    }
+    Ok(())
+}
+
+/// A failed installation can leave one new and one old program, so the old ones are put back.
+fn replace(
+    folder: &Path,
+    install: impl FnOnce() -> Result<()>,
+    check: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let programs =
         [APP, COMMAND].map(|name| (folder.join(name), folder.join(format!("{name}.old"))));
     for (program, old) in &programs {
         fs::copy(program, old).with_context(|| format!("Cannot back up {}", program.display()))?;
     }
-    let result = install();
+    let result = install().and_then(|()| check());
     if let Err(error) = &result {
         for (program, old) in &programs {
             // One that is in use cannot be written, but then the installer did not change it either.
@@ -145,25 +180,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_failed_installer_leaves_the_old_programs() {
+    fn a_failed_update_leaves_the_old_programs() {
         let folder = tempfile::tempdir().unwrap();
         let write = |name: &str, contents: &str| fs::write(folder.path().join(name), contents);
         let read = |name: &str| fs::read_to_string(folder.path().join(name)).unwrap();
         write(APP, "old app").unwrap();
         write(COMMAND, "old command").unwrap();
 
-        let failed = replace(folder.path(), || {
-            write(APP, "new app")?;
-            anyhow::bail!("The command is in use")
-        });
+        let failed = replace(
+            folder.path(),
+            || {
+                write(APP, "new app")?;
+                anyhow::bail!("The command is in use")
+            },
+            || Ok(()),
+        );
         assert!(failed.unwrap_err().to_string().contains("in use"));
         assert_eq!((&*read(APP), &*read(COMMAND)), ("old app", "old command"));
 
-        replace(folder.path(), || {
+        let install = || {
             write(APP, "new app")?;
             Ok(write(COMMAND, "new command")?)
-        })
-        .unwrap();
+        };
+        let failed = replace(folder.path(), install, || {
+            anyhow::bail!("It does not start")
+        });
+        assert!(failed.unwrap_err().to_string().contains("not start"));
+        assert_eq!((&*read(APP), &*read(COMMAND)), ("old app", "old command"));
+
+        replace(folder.path(), install, || Ok(())).unwrap();
         assert_eq!((&*read(APP), &*read(COMMAND)), ("new app", "new command"));
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
     }

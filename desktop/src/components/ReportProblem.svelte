@@ -13,10 +13,11 @@
   /** The same report keeps its number, so sending it again cannot make it arrive twice. */
   const ids: Record<string, string> = {};
 
+  const about = $derived(`LitterBox ${details?.version ?? ""} on ${details?.system ?? ""}`);
   /** Everything that is sent, as it is sent. */
   const contents = $derived(
     [
-      `LitterBox ${details?.version ?? ""} on ${details?.system ?? ""}`,
+      about,
       replyTo.trim() && `Reply to: ${replyTo.trim()}`,
       message.trim(),
       withDiagnostics && details?.diagnostics,
@@ -65,7 +66,12 @@
   }
 </script>
 
-<dialog bind:this={dialog} aria-labelledby="report-title">
+<!-- Closing cannot stop a report that is on its way. -->
+<dialog
+  bind:this={dialog}
+  aria-labelledby="report-title"
+  oncancel={(event) => sending && event.preventDefault()}
+>
   <form onsubmit={send}>
     <h2 id="report-title">Report a problem</h2>
     <fieldset disabled={sending}>
@@ -81,7 +87,7 @@
         <input type="checkbox" bind:checked={withDiagnostics} />
         <span>
           Add diagnostics
-          <span class="soft">Drive sizes, settings and recent problems. No names or folders.</span>
+          <span class="soft">Drive sizes, settings and error numbers. No names or folders.</span>
         </span>
       </label>
       <div class="sent">
@@ -95,13 +101,14 @@
       <div class="bad" role="alert">
         <span>{error}</span>
         <span>
-          You can also post it on GitHub, where everybody can read it.
+          You can also post it on GitHub, where everybody can read it. Your email and the
+          diagnostics are not copied.
           <button
             type="button"
             class="link"
             onclick={() =>
               run(async () => {
-                await api.copyText(contents);
+                await api.copyText(`${about}\n\n${message.trim()}`);
                 await api.openIssues();
               })}
           >
@@ -111,7 +118,7 @@
       </div>
     {/if}
     <div class="buttons">
-      <button type="button" onclick={() => dialog?.close()}>Cancel</button>
+      <button type="button" disabled={sending} onclick={() => dialog?.close()}>Cancel</button>
       <button class="primary" disabled={sending || !details || !message.trim()}>
         {sending ? "Sending…" : "Send"}
       </button>

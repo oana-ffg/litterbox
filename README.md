@@ -56,7 +56,7 @@ network for two things:
   settings turns this off.
 - **Reports, only when you send one.** "Report a problem" shows everything it is about to send: what you
   wrote, your email if you gave one, and the versions of LitterBox and your system. Diagnostics are off
-  until you tick them. They hold sizes, settings and recent problems, without folders or names. The
+  until you tick them. They hold sizes, settings and error numbers, but no folders or names. The
   report goes to the developer by email.
 
 "Ask an agent" copies a question or opens your own agent app with it. What happens to it there is up to

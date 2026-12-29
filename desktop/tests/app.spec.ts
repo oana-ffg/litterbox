@@ -261,6 +261,10 @@ test("reports a problem, and sends only what it shows", async ({ page }, info) =
   await page.getByLabel("Add diagnostics").check();
   await expect(contents).toContainText("Drive (Startup): 88 GB of 494 GB free");
   await expect(contents).toContainText("sam@example.com");
+  await page.getByRole("button", { name: "Copy the report and open GitHub" }).click();
+  expect(await calls(page, "copy_text")).toEqual([
+    { text: "LitterBox 0.2.0 on macOS 27.2 (aarch64)\n\nThe numbers are wrong." },
+  ]);
   await page.screenshot({ path: info.outputPath("report.png") });
   await change(page, { send_report: null });
   await send.click();
