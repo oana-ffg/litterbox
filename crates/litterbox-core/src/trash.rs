@@ -4,6 +4,7 @@ mod recycle;
 
 use crate::{
     cleanup::{Outcome, ensure_plain, inspect},
+    identity, scan,
     volumes::Volume,
 };
 use anyhow::{Context, Result, ensure};
@@ -18,6 +19,8 @@ use std::{
 pub struct Trashed {
     /// Where the item is now.
     pub path: String,
+    /// Tells it apart from something with the same name that was thrown away later.
+    pub identity: String,
     pub name: String,
     /// Where it was, when the system remembers.
     pub original: Option<String>,
@@ -29,13 +32,13 @@ pub struct Trashed {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Choice {
     pub path: String,
-    /// Tells it apart from something with the same name that was thrown away later.
-    pub trashed_at: i64,
+    pub identity: String,
 }
 
-/// Moves a file or folder to the Trash of the drive it is on.
-pub fn put(path: &Path) -> Result<()> {
-    platform::put(path).with_context(|| format!("Cannot move {} to the Trash", path.display()))
+/// Moves a file or folder of this size to the Trash of the drive it is on.
+pub fn put(path: &Path, size: u64) -> Result<()> {
+    platform::put(path, size)
+        .with_context(|| format!("Cannot move {} to the Trash", path.display()))
 }
 
 /// The folder with your own Trash on a drive, or `None` when nothing was thrown away there yet.
@@ -54,7 +57,7 @@ fn folder(volume: &Volume) -> Result<Option<PathBuf>> {
 /// What is in a drive's Trash, newest first.
 pub fn list(volume: &Volume) -> Result<Vec<Trashed>> {
     let list = || match folder(volume)? {
-        Some(folder) => platform::list(&folder),
+        Some(folder) => platform::list(volume, &folder),
         None => Ok(Vec::new()),
     };
     let mut items = list().with_context(|| format!("Cannot open the Trash on {}", volume.name))?;
@@ -69,7 +72,7 @@ pub fn purge(volume: &Volume, choices: &[Choice]) -> Vec<Outcome> {
         .map(|choice| {
             let path = Path::new(&choice.path);
             let title = path.file_name().unwrap_or_default().to_string_lossy();
-            match purge_one(volume, path, choice.trashed_at) {
+            match purge_one(volume, path, &choice.identity) {
                 Ok((freed, error)) => Outcome {
                     path: choice.path.clone(),
                     title: title.into(),
@@ -87,11 +90,7 @@ pub fn purge(volume: &Volume, choices: &[Choice]) -> Vec<Outcome> {
 
 /// Returns the bytes it freed, and what went wrong after it started. An error means that nothing
 /// was touched.
-fn purge_one(
-    volume: &Volume,
-    path: &Path,
-    trashed_at: i64,
-) -> Result<(u64, Option<anyhow::Error>)> {
+fn purge_one(volume: &Volume, path: &Path, chosen: &str) -> Result<(u64, Option<anyhow::Error>)> {
     let folder = folder(volume)?;
     ensure!(
         folder.is_some() && path.parent() == folder.as_deref(),
@@ -106,13 +105,18 @@ fn purge_one(
         Err(error) => return Err(error.into()),
     };
     ensure!(
-        platform::trashed_at(path)? == trashed_at,
+        identity::of(volume, path)? == chosen,
         "Something else with this name was thrown away since. Look at the Trash again"
     );
     if !kind.is_dir() {
-        let size = platform::file_size(path)?;
+        let freeable = if scan::place_of(path)?.links > 1 {
+            // It has another name, which keeps its contents.
+            0
+        } else {
+            platform::unshared(path)?
+        };
         fs::remove_file(path)?;
-        return Ok((size, platform::forget(path).err()));
+        return Ok((freeable, platform::forget(path).err()));
     }
     let size = inspect(path)?.dirs[0].freeable;
     let result = fs::remove_dir_all(path)
@@ -128,14 +132,15 @@ fn purge_one(
 #[cfg(target_os = "macos")]
 mod platform {
     use super::*;
-    use crate::scan::{self, Options, Progress};
+    use crate::scan::{Options, Progress};
     use objc2_foundation::{NSFileManager, NSString, NSURL};
     use std::{
         collections::HashMap,
         os::unix::{ffi::OsStrExt, fs::MetadataExt},
     };
 
-    pub fn put(path: &Path) -> Result<()> {
+    /// The Trash has no limit on macOS.
+    pub fn put(path: &Path, _: u64) -> Result<()> {
         let path = path.to_str().context("The name is not valid text")?;
         let url = NSURL::fileURLWithPath(&NSString::from_str(path));
         NSFileManager::defaultManager()
@@ -154,7 +159,7 @@ mod platform {
         Ok(Path::new(&volume.mount).join(".Trashes").join(user))
     }
 
-    pub fn list(folder: &Path) -> Result<Vec<Trashed>> {
+    pub fn list(volume: &Volume, folder: &Path) -> Result<Vec<Trashed>> {
         let entries = match fs::read_dir(folder) {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::PermissionDenied => {
@@ -191,7 +196,9 @@ mod platform {
                 None => file_size(&path)?,
             };
             items.push(Trashed {
-                trashed_at: trashed_at(&path)?,
+                trashed_at: attribute(&path, libc::ATTR_CMN_ADDEDTIME, 0)
+                    .map(|added: libc::timespec| added.tv_sec)?,
+                identity: identity::name(volume, scan::place_of(&path)?.file),
                 path: path.to_string_lossy().into_owned(),
                 name,
                 original: None,
@@ -201,37 +208,56 @@ mod platform {
         Ok(items)
     }
 
-    /// When Finder put the item in its current folder.
-    pub fn trashed_at(path: &Path) -> Result<i64> {
+    /// Asks for one attribute, whose layout is that of `T`.
+    fn attribute<T: Copy>(path: &Path, common: u32, extended: u32) -> std::io::Result<T> {
         #[repr(C, packed(4))]
-        struct Reply {
+        struct Reply<T> {
             length: u32,
-            added: libc::timespec,
+            value: T,
         }
+        const EXTENDED: u32 = 0x20;
         // SAFETY: `attrlist` is plain data for which zero is valid.
         let mut wanted: libc::attrlist = unsafe { std::mem::zeroed() };
         wanted.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
-        wanted.commonattr = libc::ATTR_CMN_ADDEDTIME;
+        wanted.commonattr = common;
+        wanted.forkattr = extended;
         let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
-        // SAFETY: as above.
-        let mut reply: Reply = unsafe { std::mem::zeroed() };
+        let mut reply = std::mem::MaybeUninit::<Reply<T>>::uninit();
         // SAFETY: the pointers are valid, and the size is that of `reply`.
         let result = unsafe {
             libc::getattrlist(
                 path.as_ptr(),
                 (&raw mut wanted).cast(),
-                (&raw mut reply).cast(),
-                size_of::<Reply>(),
-                libc::FSOPT_NOFOLLOW,
+                reply.as_mut_ptr().cast(),
+                size_of::<Reply<T>>(),
+                libc::FSOPT_NOFOLLOW | EXTENDED,
             )
         };
-        anyhow::ensure!(result == 0, std::io::Error::last_os_error());
-        let Reply { added, .. } = reply;
-        Ok(added.tv_sec)
+        if result != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: macOS filled in the length. When that covers the value, it filled that in too.
+        unsafe {
+            let length = (&raw const (*reply.as_ptr()).length).read_unaligned();
+            if (length as usize) < size_of::<Reply<T>>() {
+                return Err(std::io::Error::other(
+                    "macOS returned a truncated attribute",
+                ));
+            }
+            Ok((&raw const (*reply.as_ptr()).value).read_unaligned())
+        }
     }
 
     pub fn file_size(path: &Path) -> Result<u64> {
         Ok(fs::symlink_metadata(path)?.blocks() * 512)
+    }
+    /// What a file does not share with copies of it.
+    pub fn unshared(path: &Path) -> Result<u64> {
+        match attribute(path, 0, libc::ATTR_CMNEXT_PRIVATESIZE) {
+            // Only APFS shares blocks between copies.
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => file_size(path),
+            size => Ok(size?),
+        }
     }
     /// Only Windows keeps a separate record of each item.
     pub fn forget(_: &Path) -> Result<()> {
@@ -262,9 +288,10 @@ mod platform {
     pub use super::recycle::put;
 
     pub fn folder(volume: &Volume) -> Result<PathBuf> {
-        Ok(Path::new(&volume.mount)
-            .join("$Recycle.Bin")
-            .join(user_id()?))
+        own_folder(&volume.mount)
+    }
+    pub fn own_folder(drive: &str) -> Result<PathBuf> {
+        Ok(Path::new(drive).join("$Recycle.Bin").join(user_id()?))
     }
 
     fn user_id() -> Result<String> {
@@ -318,13 +345,11 @@ mod platform {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         }
-        let details = super::parse_details(&fs::read(&file)?);
-        Ok(Some(details.with_context(|| {
-            format!("{} is damaged", file.display())
-        })?))
+        // A damaged record is as good as none: the item is still listed, under its raw name.
+        Ok(super::parse_details(&fs::read(&file)?))
     }
 
-    pub fn list(folder: &Path) -> Result<Vec<Trashed>> {
+    pub fn list(volume: &Volume, folder: &Path) -> Result<Vec<Trashed>> {
         let mut items = Vec::new();
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
@@ -336,13 +361,19 @@ mod platform {
             // Explorer does not show things without details, but they still use space.
             let (size, trashed_at, original) = match details(&path)? {
                 Some((size, at, original)) => (size, at, Some(original)),
-                None if entry.file_type()?.is_dir() => {
-                    let size = inspect(&path).map_or(0, |tree| tree.dirs[0].size);
-                    (size, self::trashed_at(&path)?, None)
+                None => {
+                    let size = if entry.file_type()?.is_dir() {
+                        inspect(&path).map_or(0, |tree| tree.dirs[0].size)
+                    } else {
+                        file_size(&path)?
+                    };
+                    let modified = entry.metadata()?.modified()?;
+                    let modified = modified.duration_since(std::time::UNIX_EPOCH)?;
+                    (size, modified.as_secs() as i64, None)
                 }
-                None => (file_size(&path)?, self::trashed_at(&path)?, None),
             };
             items.push(Trashed {
+                identity: identity::name(volume, scan::place_of(&path)?.file),
                 path: path.to_string_lossy().into_owned(),
                 name: original
                     .as_ref()
@@ -357,17 +388,11 @@ mod platform {
         Ok(items)
     }
 
-    pub fn trashed_at(path: &Path) -> Result<i64> {
-        if let Some((_, at, _)) = details(path)? {
-            return Ok(at);
-        }
-        let modified = fs::symlink_metadata(path)?.modified()?;
-        Ok(modified.duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64)
-    }
-
     pub fn file_size(path: &Path) -> Result<u64> {
         Ok(fs::symlink_metadata(path)?.len())
     }
+    /// Copies share nothing on Windows.
+    pub use file_size as unshared;
 
     pub fn forget(path: &Path) -> Result<()> {
         match fs::remove_file(details_file(path)?) {
@@ -384,13 +409,17 @@ mod platform {
     }
 }
 
-/// Size, time and original path from a Recycle Bin `$I` file.
+/// Size, time and original path from a Recycle Bin `$I` file, or `None` when it is damaged.
 #[cfg(any(windows, test))]
 fn parse_details(bytes: &[u8]) -> Option<(u64, i64, String)> {
     let number = |at: usize| Some(i64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?));
     let name = match number(0)? {
-        1 => bytes.get(24..)?,
-        2 => bytes.get(28..)?,
+        // Before Windows 10, the path had a fixed size.
+        1 => bytes.get(24..).filter(|name| name.len() == 520)?,
+        2 => {
+            let length = u32::from_le_bytes(bytes.get(24..28)?.try_into().ok()?) as usize;
+            bytes.get(28..).filter(|name| name.len() == length * 2)?
+        }
         _ => return None,
     };
     let units: Vec<u16> = name
@@ -398,14 +427,27 @@ fn parse_details(bytes: &[u8]) -> Option<(u64, i64, String)> {
         .0
         .iter()
         .map(|pair| u16::from_le_bytes(*pair))
-        .take_while(|unit| *unit != 0)
         .collect();
+    let end = units.iter().position(|unit| *unit == 0)?;
     let seconds = number(16)? / 10_000_000 - 11_644_473_600;
     Some((
-        number(8)?.max(0) as u64,
+        u64::try_from(number(8)?).ok()?,
         seconds,
-        String::from_utf16_lossy(&units),
+        String::from_utf16(&units[..end]).ok()?,
     ))
+}
+
+/// What [`parse_details`] reads, in the layout of Windows 10 and later.
+#[cfg(any(windows, test))]
+fn encode_details(original: &str, size: u64, at: i64) -> Vec<u8> {
+    let path: Vec<u16> = original.encode_utf16().chain([0]).collect();
+    let mut bytes = Vec::new();
+    bytes.extend(2i64.to_le_bytes());
+    bytes.extend(size.to_le_bytes());
+    bytes.extend(((at + 11_644_473_600) * 10_000_000).to_le_bytes());
+    bytes.extend((path.len() as u32).to_le_bytes());
+    bytes.extend(path.iter().flat_map(|unit| unit.to_le_bytes()));
+    bytes
 }
 
 #[cfg(test)]
@@ -442,18 +484,27 @@ mod tests {
             let item = listed.iter().find(|item| item.name == name).unwrap();
             Choice {
                 path: item.path.clone(),
-                trashed_at: item.trashed_at,
+                identity: item.identity.clone(),
             }
         };
         let outside = Choice {
             path: mount.join("outside").to_string_lossy().into(),
             ..choice("other")
         };
-        let later = Choice {
-            trashed_at: 1,
-            ..choice("other")
+        let replaced = choice("other");
+        fs::rename(trash.join("other"), mount.join("restored")).unwrap();
+        fs::write(trash.join("other"), "y").unwrap();
+        // Another name keeps its contents, so deleting this one frees nothing.
+        fs::write(trash.join("linked"), vec![1; 100_000]).unwrap();
+        fs::hard_link(trash.join("linked"), mount.join("kept")).unwrap();
+        let listed_again = list(&volume).unwrap();
+        let linked = listed_again.iter().find(|item| item.name == "linked");
+        let linked = Choice {
+            identity: linked.unwrap().identity.clone(),
+            path: linked.unwrap().path.clone(),
         };
-        let outcomes = purge(&volume, &[outside, later, choice("folder")]);
+        let outcomes = purge(&volume, &[outside, replaced, choice("folder"), linked]);
+        assert_eq!((outcomes[3].freed, &outcomes[3].error), (0, &None));
         assert!(
             outcomes[0]
                 .error
@@ -488,21 +539,19 @@ mod tests {
 
     #[test]
     fn reads_recycle_bin_details() {
-        let path: Vec<u8> = "C:\\Tmp\\ø.zip\0"
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        let time = (11_644_473_600i64 + 1_800_000_000) * 10_000_000;
-        let mut bytes = Vec::new();
-        for number in [2, 4096, time] {
-            bytes.extend(i64::to_le_bytes(number));
-        }
-        bytes.extend(13u32.to_le_bytes());
-        bytes.extend(&path);
+        let bytes = encode_details("C:\\Tmp\\ø.zip", 4096, 1_800_000_000);
+        // Version, size, time, length of the path, path.
+        assert_eq!(
+            bytes[..16],
+            [2, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(bytes[24..32], [13, 0, 0, 0, b'C', 0, b':', 0]);
         assert_eq!(
             parse_details(&bytes),
             Some((4096, 1_800_000_000, "C:\\Tmp\\ø.zip".into()))
         );
-        assert_eq!(parse_details(&bytes[..20]), None);
+        for damaged in [&bytes[..20], &bytes[..bytes.len() - 2]] {
+            assert_eq!(parse_details(damaged), None);
+        }
     }
 }

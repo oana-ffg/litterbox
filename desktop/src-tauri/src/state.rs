@@ -86,12 +86,15 @@ impl App {
         let mut cache = lock(&self.explained);
         if let Some(known) = cache.get(&volume.id)
             && known.scanned_at == scanned_at
+            && known.view.report.mount == volume.mount
             && known.notes_changed == notes_changed
         {
             return Ok(Some(Arc::clone(known)));
         }
+        let Some(snapshot) = snapshot::load(&self.store, volume, scanned_at)? else {
+            return Ok(None);
+        };
         let knowledge = Knowledge::load(&self.store)?;
-        let snapshot = snapshot::load(&self.store, volume, scanned_at)?;
         let view = View::new(snapshot, &knowledge);
         let explained = Arc::new(Explained {
             view,

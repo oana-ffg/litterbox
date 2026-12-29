@@ -3,12 +3,14 @@
 //! A scan can be hours old. What it found decides what LitterBox offers, but right before
 //! something is removed it must still be recognisable as what was offered.
 use crate::{
-    catalog::{Clear, Safety},
-    places::Places,
+    catalog::{Catalog, Clear, Rule, Safety},
+    identity,
+    places::{Places, familiar},
     report::{Item, Knowledge, View, is_recent},
     scan::{self, Gap, Options, Progress, Tree, markers},
     settings::Settings,
     trash,
+    volumes::{self, Volume},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -18,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 /// Items that free less only add noise.
 const SMALLEST: u64 = 1_000_000;
@@ -27,14 +29,16 @@ const SMALLEST: u64 = 1_000_000;
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Choice {
     pub path: String,
-    /// What it was at that moment.
+    /// What it was at that moment, and which folder.
     pub rule: String,
+    pub identity: Option<String>,
 }
 impl From<&Item> for Choice {
     fn from(item: &Item) -> Self {
         Self {
             path: item.path.clone(),
             rule: item.rule.clone(),
+            identity: item.identity.clone(),
         }
     }
 }
@@ -70,15 +74,35 @@ struct Program {
 pub struct Running(Vec<Program>);
 impl Running {
     pub fn now() -> Result<Self> {
+        Self::seen_by(Pid::from_u32(std::process::id()))
+    }
+
+    /// `own` and the programs that started it name the folder because they are clearing it, so
+    /// their command lines do not count.
+    fn seen_by(own: Pid) -> Result<Self> {
         let mut system = System::new().context("Cannot list the running programs")?;
         let details = ProcessRefreshKind::nothing()
             .with_exe(UpdateKind::Always)
             .with_cmd(UpdateKind::Always)
             .with_cwd(UpdateKind::Always);
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, details);
+        let mut callers = vec![own];
+        while let Some(parent) = callers
+            .last()
+            .and_then(|caller| system.process(*caller)?.parent())
+            // A number can be used again, which could make this a circle.
+            .filter(|parent| !callers.contains(parent))
+        {
+            callers.push(parent);
+        }
         let programs = system.processes().values().map(|process| {
             let folder = process.cwd().unwrap_or(Path::new(""));
-            let named = process.cmd().iter().map(|argument| folder.join(argument));
+            let arguments = if callers.contains(&process.pid()) {
+                &[]
+            } else {
+                process.cmd()
+            };
+            let named = arguments.iter().map(|argument| folder.join(argument));
             let files = [process.exe(), process.cwd()]
                 .into_iter()
                 .flatten()
@@ -169,9 +193,12 @@ pub fn clear(
             format!("{}: {}", item.owner, item.title)
         });
         let outcome = item
-            .filter(|item| item.rule == choice.rule)
+            .filter(|item| Choice::from(*item) == *choice)
             .context("A newer scan found something else here. Look at the list again")
-            .and_then(|item| clear_one(item, Running::now, knowledge))
+            .and_then(|item| {
+                let volume = connected(&view.snapshot.volume)?;
+                clear_one(item, &volume, Running::now, knowledge)
+            })
             .map(|cleared| Outcome {
                 path: choice.path.clone(),
                 title: title.clone(),
@@ -184,6 +211,14 @@ pub fn clear(
     outcomes
 }
 
+/// The drive, if it still is where it was during the scan.
+fn connected(scanned: &Volume) -> Result<Volume> {
+    volumes::list()?
+        .into_iter()
+        .find(|volume| (&volume.id, &volume.mount) == (&scanned.id, &scanned.mount))
+        .with_context(|| format!("{} is no longer connected", scanned.name))
+}
+
 fn is_inside(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder)
         .is_some_and(|rest| rest.starts_with(['/', '\\']))
@@ -192,6 +227,7 @@ fn is_inside(path: &str, folder: &str) -> bool {
 /// Clears an item. An error means that nothing was touched.
 fn clear_one(
     item: &Item,
+    volume: &Volume,
     running: impl Fn() -> Result<Running>,
     knowledge: &Knowledge,
 ) -> Result<Outcome> {
@@ -204,19 +240,19 @@ fn clear_one(
         "This is not safe to clear"
     );
     let path = Path::new(&item.path);
-    ensure_plain(path)?;
+    ensure_same(item, volume)?;
     let tree = inspect(path)?;
     recognise(item, &tree, knowledge)?;
     // Looking through a big folder takes a while, so these come last.
     if let Some(reason) = running()?.blocking(item) {
         bail!(reason);
     }
-    ensure_plain(path)?;
+    ensure_same(item, volume)?;
 
     let before = tree.dirs[0].freeable;
     let result = match clear {
         Clear::Trash => {
-            trash::put(path)?;
+            trash::put(path, tree.dirs[0].size)?;
             return Ok(Outcome {
                 trashed: before,
                 ..Outcome::default()
@@ -243,9 +279,18 @@ fn clear_one(
     })
 }
 
+const CHANGED: &str = "This is no longer the folder that was scanned. Scan again";
+
+/// Refuses anything but the very folder that was scanned.
+fn ensure_same(item: &Item, volume: &Volume) -> Result<()> {
+    let path = Path::new(&item.path);
+    ensure_plain(path)?;
+    ensure!(item.identity == Some(identity::of(volume, path)?), CHANGED);
+    Ok(())
+}
+
 /// Refuses links, and folders that are reached through one. A link can lead to anything.
 pub(crate) fn ensure_plain(path: &Path) -> Result<()> {
-    const CHANGED: &str = "This is no longer the folder that was scanned. Scan again";
     let kind = fs::symlink_metadata(path).context("It is already gone")?;
     ensure!(kind.is_dir(), CHANGED);
     let plain = |path: &Path| {
@@ -286,10 +331,11 @@ pub(crate) fn inspect(path: &Path) -> Result<Tree> {
     }
 }
 
-/// Checks that a folder still is what the scan said it is.
+/// Checks that a folder still is what the scan said it is, and that nothing in it must stay.
 fn recognise(item: &Item, tree: &Tree, knowledge: &Knowledge) -> Result<()> {
-    let rule = knowledge
-        .catalog
+    // Links are part of the catalog, and may have been made since the scan.
+    let catalog = Catalog::load(&knowledge.places)?;
+    let rule = catalog
         .rule(&item.rule)
         .context("LitterBox does not know how to clear this")?;
     if rule.by_contents() {
@@ -299,20 +345,49 @@ fn recognise(item: &Item, tree: &Tree, knowledge: &Knowledge) -> Result<()> {
             "This no longer looks like {}. Scan again",
             item.group
         );
-        let repository = (1..tree.dirs.len() as u32)
-            .find(|dir| tree.dirs[*dir as usize].markers & markers::GIT != 0);
-        if let (Some(repository), false) = (repository, item.clear == Some(Clear::Trash)) {
-            bail!(
-                "There is a Git repository in it, which may hold somebody's work: {}",
-                tree.path(repository).display()
-            );
-        }
+    }
+    // What goes to the Trash can be put back.
+    if item.clear != Some(Clear::Trash)
+        && let Some((kept, reason)) = must_stay(rule, tree, &catalog, &knowledge.places)
+    {
+        bail!(
+            "LitterBox leaves it alone, because {} {reason}",
+            tree.path(kept).display()
+        );
     }
     ensure!(
         item.recent || !is_recent(rule, tree.dirs[0].modified, crate::now()),
         "Something in it changed since the scan, so it may be in use. Scan again"
     );
     Ok(())
+}
+
+/// Something in the folder that does not belong to its owner, however small it is.
+fn must_stay(
+    rule: &Rule,
+    tree: &Tree,
+    catalog: &Catalog,
+    places: &Places,
+) -> Option<(u32, &'static str)> {
+    let work = if rule.by_contents() {
+        markers::PROJECT
+    } else if rule.repositories {
+        0
+    } else {
+        markers::GIT
+    };
+    let mut walk = catalog.walk(tree, places, &familiar(&tree.root));
+    (0..tree.dirs.len() as u32).find_map(|dir| {
+        if tree.dirs[dir as usize].markers & work != 0 {
+            return Some((dir, "may hold somebody's work"));
+        }
+        let known = if dir == 0 { None } else { walk.enter(dir) };
+        known
+            .is_some_and(|known| {
+                known.relocated || catalog.rules[known.rule].safety != Safety::Safe
+            })
+            .then_some((dir, "has to stay"))
+    })
 }
 
 /// Deletes as much as possible and describes what was left.
@@ -393,6 +468,7 @@ mod tests {
     fn item(path: &Path, rule: &str, clear: Clear) -> Item {
         Item {
             path: path.to_string_lossy().into_owned(),
+            identity: identity::of(&drive(), path).ok(),
             rule: rule.into(),
             group: "a cache".into(),
             owner: String::new(),
@@ -414,6 +490,13 @@ mod tests {
             dir: None,
         }
     }
+    fn drive() -> Volume {
+        let volumes = volumes::list().unwrap();
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let temp = temp.to_string_lossy();
+        let temp = temp.trim_start_matches(r"\\?\");
+        volumes::containing(&volumes, temp).unwrap().clone()
+    }
     fn folder() -> (tempfile::TempDir, PathBuf) {
         let temp = tempfile::tempdir().unwrap();
         let real = temp.path().canonicalize().unwrap();
@@ -434,7 +517,7 @@ mod tests {
         };
         let mut knowledge = mac();
         knowledge.places.home = std::env::temp_dir();
-        clear_one(item, running, &knowledge)
+        clear_one(item, &drive(), running, &knowledge)
     }
     fn refusal(item: &Item, running: &[(&str, &str)]) -> String {
         format!("{:#}", attempt(item, running).unwrap_err())
@@ -465,8 +548,11 @@ mod tests {
         );
         fs::remove_file(path.join("Cargo.toml")).unwrap();
         fs::create_dir_all(path.join("inner/copy/.git")).unwrap();
-        assert!(refusal(&build, &[]).contains("Git repository"));
+        assert!(refusal(&build, &[]).contains("somebody's work"));
         fs::remove_dir_all(path.join("inner/copy")).unwrap();
+        write("inner/Cargo.toml");
+        assert!(refusal(&build, &[]).contains("somebody's work"));
+        fs::remove_file(path.join("inner/Cargo.toml")).unwrap();
         build.recent = false;
         assert!(refusal(&build, &[]).contains("changed since the scan"));
         build.recent = true;
@@ -474,6 +560,63 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[test]
+    fn never_clears_another_folder_that_took_its_place() {
+        let (_temp, path) = folder();
+        let cache = item(&path, "npm.cache", Clear::Contents);
+        fs::rename(&path, path.with_file_name("moved")).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("thesis.txt"), "x").unwrap();
+        assert_eq!(refusal(&cache, &[]), CHANGED);
+        let mut elsewhere = item(&path, "npm.cache", Clear::Contents);
+        elsewhere.identity = elsewhere.identity.map(|own| format!("other{own}"));
+        assert_eq!(refusal(&elsewhere, &[]), CHANGED);
+        assert!(path.join("thesis.txt").exists());
+    }
+
+    #[test]
+    fn only_owners_that_keep_repositories_may_have_them_cleared() {
+        let (_temp, path) = folder();
+        fs::create_dir_all(path.join("inner/work/.git")).unwrap();
+        let reason = refusal(&item(&path, "npm.cache", Clear::Contents), &[]);
+        assert!(reason.contains("somebody's work"), "{reason}");
+        let cleared = attempt(&item(&path, "cargo.git", Clear::Contents), &[]).unwrap();
+        assert!(cleared.error.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_known_folders_that_were_moved_into_a_cache() {
+        let (temp, path) = folder();
+        let home = temp.path().canonicalize().unwrap();
+        fs::create_dir(home.join(".cargo")).unwrap();
+        std::os::unix::fs::symlink(path.join("inner"), home.join(".cargo/registry")).unwrap();
+        let mut knowledge = mac();
+        knowledge.places.home = home;
+        let cache = item(&path, "npm.cache", Clear::Contents);
+        let nothing = || Ok(Running(Vec::new()));
+        let refused = clear_one(&cache, &drive(), nothing, &knowledge).unwrap_err();
+        assert!(refused.to_string().contains("has to stay"), "{refused}");
+        assert!(path.join("inner/file").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_other_programs_block_a_folder_by_naming_it() {
+        let (_temp, path) = folder();
+        let mut reader = Command::new("tail")
+            .args(["-f".as_ref(), path.join("inner/file").as_os_str()])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let item = item(&path, "npm.cache", Clear::Contents);
+        let own = Running::now().unwrap().blocking(&item);
+        let its = Running::seen_by(Pid::from_u32(reader.id())).unwrap();
+        reader.kill().unwrap();
+        reader.wait().unwrap();
+        assert!(own.is_some_and(|reason| reason.contains("tail")));
+        assert_eq!(its.blocking(&item), None);
+    }
     #[test]
     fn refuses_what_is_in_use_or_protected() {
         let (_temp, path) = folder();

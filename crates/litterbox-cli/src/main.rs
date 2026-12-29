@@ -158,7 +158,7 @@ impl Session {
         }
         let snapshot = snapshot::latest(&self.store, volume)?.with_context(|| {
             format!(
-                "{} was never scanned. Run: litterbox scan \"{}\"",
+                "{} was never scanned here. Run: litterbox scan \"{}\"",
                 volume.name, volume.mount
             )
         })?;
@@ -168,8 +168,11 @@ impl Session {
     fn views(&self, knowledge: &Knowledge, fresh: bool) -> Result<Vec<View>> {
         let mut views = Vec::new();
         for volume in &self.volumes {
-            if !snapshot::history(&self.store, volume)?.is_empty() {
-                views.push(self.view(volume, knowledge, fresh)?);
+            if fresh && !snapshot::history(&self.store, volume)?.is_empty() {
+                scan(&self.store, volume, false, false)?;
+            }
+            if let Some(snapshot) = snapshot::latest(&self.store, volume)? {
+                views.push(View::new(snapshot, knowledge));
             }
         }
         ensure!(

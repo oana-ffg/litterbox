@@ -224,12 +224,17 @@ fn clear_drive(app: &AppHandle, plan: &Plan, outcomes: &mut Vec<Outcome>) -> Res
 
 /// Scans drives one after the other, so the numbers match again after clearing things.
 fn rescan(app: &AppHandle, mut mounts: Vec<String>) {
-    let Some(mount) = mounts.pop() else {
-        return monitor::wake_up(app);
-    };
-    let started = state::volume(&mount)
-        .and_then(|volume| scanner::start(app, &volume, false, move |app| rescan(app, mounts)));
-    state::settle(app, Area::Scan, started);
+    while let Some(mount) = mounts.pop() {
+        let rest = mounts.clone();
+        let started = state::volume(&mount)
+            .and_then(|volume| scanner::start(app, &volume, false, move |app| rescan(app, rest)));
+        let waiting = started.is_ok();
+        state::settle(app, Area::Scan, started);
+        if waiting {
+            return;
+        }
+    }
+    monitor::wake_up(app);
 }
 
 #[derive(Serialize)]
@@ -360,19 +365,31 @@ fn link_command(cli: &Path, file: &Path) -> Result<()> {
 fn link_command(cli: &Path, file: &Path) -> Result<()> {
     let cli = cli.display().to_string();
     let scripts = [
-        (file.with_extension("cmd"), format!("@\"{cli}\" %*\r\n")),
+        (file.with_extension("cmd"), ["@\"", &cli, "\" %*\r\n"]),
         (
             file.to_path_buf(),
-            format!("#!/bin/sh\nexec '{}' \"$@\"\n", cli.replace('\'', r"'\''")),
+            [
+                "#!/bin/sh\nexec '",
+                &cli.replace('\'', r"'\''"),
+                "' \"$@\"\n",
+            ],
         ),
     ];
-    for (script, _) in &scripts {
+    for (script, [start, _, end]) in &scripts {
         ensure_own(script, |file| {
-            Ok(String::from_utf8_lossy(&std::fs::read(file)?).contains("litterbox.exe"))
+            if !file.symlink_metadata()?.is_file() {
+                return Ok(false);
+            }
+            let contents = std::fs::read(file)?;
+            let installed = std::str::from_utf8(&contents)
+                .ok()
+                .and_then(|text| text.strip_prefix(start)?.strip_suffix(end));
+            Ok(installed
+                .is_some_and(|cli| cli.ends_with("litterbox.exe") && !cli.contains(['\n', '"'])))
         })?;
     }
     for (script, contents) in scripts {
-        std::fs::write(script, contents)?;
+        std::fs::write(script, contents.concat())?;
     }
     Ok(())
 }

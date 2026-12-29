@@ -61,6 +61,8 @@ export interface Note {
 }
 export interface Item {
   path: string;
+  /** Tells a folder apart from another one that takes its place. */
+  identity: string | null;
   rule: string;
   group: string;
   owner: string;
@@ -80,6 +82,7 @@ export interface Item {
   note: Note | null;
 }
 export interface Win extends Item {
+  identity: string;
   mount: string;
   blocked: string | null;
 }
@@ -143,6 +146,7 @@ export interface Outcome {
 }
 export interface Trashed {
   path: string;
+  identity: string;
   name: string;
   original: string | null;
   size: number;
@@ -151,8 +155,8 @@ export interface Trashed {
 /** What to clear on one drive, exactly as it was shown. */
 export interface Plan {
   mount: string;
-  items: { path: string; rule: string }[];
-  trash: { path: string; trashed_at: number }[];
+  items: { path: string; rule: string; identity: string }[];
+  trash: { path: string; identity: string }[];
 }
 export interface DriveTrash {
   mount: string;

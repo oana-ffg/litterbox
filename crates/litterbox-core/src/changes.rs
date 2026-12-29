@@ -57,8 +57,8 @@ pub fn since(
     else {
         return Ok(None);
     };
-    let old = View::new(snapshot::load(store, volume, *time)?, knowledge);
-    Ok(Some(between(&old, new)))
+    let old = snapshot::load(store, volume, *time)?;
+    Ok(old.map(|old| between(&View::new(old, knowledge), new)))
 }
 
 pub fn between(old: &View, new: &View) -> Changes {

@@ -30,10 +30,9 @@ const RETRY: i64 = 6 * 3600;
 pub fn start(app: &AppHandle, wake: Receiver<()>) {
     let app = app.clone();
     std::thread::spawn(move || {
-        // Kept here as well, so a full drive that cannot save it does not warn every minute.
-        let mut reported = None;
+        let mut levels = None;
         loop {
-            state::settle(&app, Area::Monitor, check(&app, &mut reported));
+            state::settle(&app, Area::Monitor, check(&app, &mut levels));
             match wake.recv_timeout(INTERVAL) {
                 Ok(()) | Err(RecvTimeoutError::Timeout) => (),
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -42,16 +41,29 @@ pub fn start(app: &AppHandle, wake: Receiver<()>) {
     });
 }
 
-fn check(app: &AppHandle, reported: &mut Option<Reported>) -> Result<()> {
+/// Which warnings were shown. Kept here as well as in a file, so a full drive that cannot save it
+/// does not warn every minute.
+struct Levels {
+    reported: Reported,
+    saved: Reported,
+}
+
+fn check(app: &AppHandle, levels: &mut Option<Levels>) -> Result<()> {
     let state = app.state::<App>();
     let settings = Settings::load(&state.store)?;
     let volumes = volumes::list()?;
-    let reported = match reported {
-        Some(reported) => reported,
-        None => reported.insert(alerts::reported(&state.store)?),
+    let levels = match levels {
+        Some(levels) => levels,
+        None => {
+            let saved = alerts::reported(&state.store)?;
+            levels.insert(Levels {
+                reported: saved.clone(),
+                saved,
+            })
+        }
     };
     // Warnings come first. Nothing that fails afterwards may hold them back.
-    let warned = warn(app, &volumes, &settings, reported);
+    let warned = warn(app, &volumes, &settings, levels);
     alerts::record(&state.store, &volumes, now())?;
     warned?;
     tray::show(app, &volumes, &settings)?;
@@ -69,7 +81,7 @@ fn warn(
     app: &AppHandle,
     volumes: &[Volume],
     settings: &Settings,
-    reported: &mut Reported,
+    Levels { reported, saved }: &mut Levels,
 ) -> Result<()> {
     let state = app.state::<App>();
     let before = reported.clone();
@@ -89,8 +101,9 @@ fn warn(
     if problem.is_some() || !alerts.is_empty() {
         state::settle(app, Area::Notification, problem.map_or(Ok(()), Err));
     }
-    if *reported != before {
+    if reported != saved {
         alerts::save_reported(&state.store, reported)?;
+        saved.clone_from(reported);
     }
     Ok(())
 }

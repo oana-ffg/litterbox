@@ -110,8 +110,9 @@ export function plans(items: Win[], trash: (Trashed & { mount: string })[]): Pla
     drives.set(mount, plan);
     return plan;
   };
-  for (const { mount, path, rule } of outermost(items)) drive(mount).items.push({ path, rule });
-  for (const { mount, path, trashed_at } of trash) drive(mount).trash.push({ path, trashed_at });
+  for (const { mount, path, rule, identity } of outermost(items))
+    drive(mount).items.push({ path, rule, identity });
+  for (const { mount, path, identity } of trash) drive(mount).trash.push({ path, identity });
   return [...drives.values()];
 }
 

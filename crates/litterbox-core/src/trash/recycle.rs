@@ -1,189 +1,129 @@
-//! Moves things to the Recycle Bin, and never deletes what does not fit in it.
-use anyhow::{Context, Result, ensure};
+//! Moves things to the Recycle Bin.
+//!
+//! Windows' own function for this deletes what it cannot recycle, such as things that are too
+//! large, and only says so afterwards. Here an item is renamed into the Recycle Bin's folder with
+//! the same record next to it that Windows writes, and a rename never deletes anything.
+use super::{encode_details, platform};
+use crate::volumes;
+use anyhow::{Context, Result, bail, ensure};
 use std::{
-    os::windows::ffi::OsStrExt,
+    fs,
+    hash::{BuildHasher, RandomState},
+    io::{ErrorKind, Write},
     path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
 };
-use windows::{
-    Win32::{
-        Foundation::E_ABORT,
-        System::Com::{
-            CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
-            IBindCtx,
-        },
-        UI::Shell::{
-            FOF_NO_UI, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation,
-            IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem,
-            SHCreateItemFromParsingName, TSF_DELETE_RECYCLE_IF_POSSIBLE,
-        },
-    },
-    core::{HRESULT, PCWSTR, Ref, Result as Answer, implement},
+use windows_sys::Win32::{
+    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
+    Storage::FileSystem::GetVolumeNameForVolumeMountPointW,
+    System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
 };
 
-/// Windows says right before each deletion whether the item goes to the Recycle Bin. The rest is
-/// refused here.
-#[implement(IFileOperationProgressSink)]
-struct OnlyRecycle {
-    recycled: Arc<AtomicBool>,
-}
-
-#[allow(non_snake_case)]
-impl IFileOperationProgressSink_Impl for OnlyRecycle_Impl {
-    fn PreDeleteItem(&self, flags: u32, _: Ref<IShellItem>) -> Answer<()> {
-        if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
-            return Err(E_ABORT.into());
-        }
-        Ok(())
-    }
-    fn PostDeleteItem(
-        &self,
-        _: u32,
-        _: Ref<IShellItem>,
-        result: HRESULT,
-        recycled: Ref<IShellItem>,
-    ) -> Answer<()> {
-        if result.is_ok() && !recycled.is_null() {
-            self.recycled.store(true, Ordering::SeqCst);
-        }
-        Ok(())
-    }
-
-    fn StartOperations(&self) -> Answer<()> {
-        Ok(())
-    }
-    fn FinishOperations(&self, _: HRESULT) -> Answer<()> {
-        Ok(())
-    }
-    fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Answer<()> {
-        Ok(())
-    }
-    fn PostRenameItem(
-        &self,
-        _: u32,
-        _: Ref<IShellItem>,
-        _: &PCWSTR,
-        _: HRESULT,
-        _: Ref<IShellItem>,
-    ) -> Answer<()> {
-        Ok(())
-    }
-    fn PreMoveItem(
-        &self,
-        _: u32,
-        _: Ref<IShellItem>,
-        _: Ref<IShellItem>,
-        _: &PCWSTR,
-    ) -> Answer<()> {
-        Ok(())
-    }
-    fn PostMoveItem(
-        &self,
-        _: u32,
-        _: Ref<IShellItem>,
-        _: Ref<IShellItem>,
-        _: &PCWSTR,
-        _: HRESULT,
-        _: Ref<IShellItem>,
-    ) -> Answer<()> {
-        Ok(())
-    }
-    fn PreCopyItem(
-        &self,
-        _: u32,
-        _: Ref<IShellItem>,
-        _: Ref<IShellItem>,
-        _: &PCWSTR,
-    ) -> Answer<()> {
-        Ok(())
-    }
-    fn PostCopyItem(
-        &self,
-        _: u32,
-        _: Ref<IShellItem>,
-        _: Ref<IShellItem>,
-        _: &PCWSTR,
-        _: HRESULT,
-        _: Ref<IShellItem>,
-    ) -> Answer<()> {
-        Ok(())
-    }
-    fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Answer<()> {
-        Ok(())
-    }
-    fn PostNewItem(
-        &self,
-        _: u32,
-        _: Ref<IShellItem>,
-        _: &PCWSTR,
-        _: &PCWSTR,
-        _: u32,
-        _: HRESULT,
-        _: Ref<IShellItem>,
-    ) -> Answer<()> {
-        Ok(())
-    }
-    fn UpdateProgress(&self, _: u32, _: u32) -> Answer<()> {
-        Ok(())
-    }
-    fn ResetTimer(&self) -> Answer<()> {
-        Ok(())
-    }
-    fn PauseTimer(&self) -> Answer<()> {
-        Ok(())
-    }
-    fn ResumeTimer(&self) -> Answer<()> {
-        Ok(())
+/// What somebody chose for the Recycle Bin of one drive. `None` while nobody changed it and
+/// Windows did not need it yet.
+fn setting(volume: &str, name: &str) -> Result<Option<u32>> {
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let key =
+        format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{volume}");
+    let (mut value, mut size) = (0u32, size_of::<u32>() as u32);
+    // SAFETY: the names are null-terminated, and `value` has room for `size` bytes.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(&key).as_ptr(),
+            wide(name).as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&raw mut value).cast(),
+            &mut size,
+        )
+    };
+    match status {
+        ERROR_SUCCESS => Ok(Some(value)),
+        ERROR_FILE_NOT_FOUND => Ok(None),
+        error => Err(std::io::Error::from_raw_os_error(error as i32))
+            .context("Cannot read the Recycle Bin's settings"),
     }
 }
 
-pub fn put(path: &Path) -> Result<()> {
-    // COM settings belong to a thread, so this uses its own.
-    std::thread::scope(|scope| scope.spawn(|| recycle(path)).join())
-        .map_err(|_| anyhow::anyhow!("Windows' file operation crashed"))?
-}
-
-fn recycle(path: &Path) -> Result<()> {
-    struct Com;
-    impl Drop for Com {
-        fn drop(&mut self) {
-            // SAFETY: pairs with the successful call below, on the same thread.
-            unsafe { CoUninitialize() };
-        }
-    }
-    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    let recycled = Arc::new(AtomicBool::new(false));
-    // SAFETY: `name` is null-terminated and outlives the calls, and COM is ready on this thread
-    // until `_com` is dropped, after every interface.
-    unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        let _com = Com;
-        let item: IShellItem =
-            SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None::<&IBindCtx>)
-                .context("Windows cannot open it. Its path may be too long")?;
-        let operation: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-        operation.SetOperationFlags(FOF_NO_UI | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE)?;
-        let sink: IFileOperationProgressSink = OnlyRecycle {
-            recycled: Arc::clone(&recycled),
-        }
-        .into();
-        operation.DeleteItem(&item, &sink)?;
-        operation
-            .PerformOperations()
-            .context("It does not fit in the Recycle Bin, or is in use")?;
-        ensure!(
-            !operation.GetAnyOperationsAborted()?.as_bool(),
-            "It does not fit in the Recycle Bin, or is in use"
-        );
-    }
+/// Windows makes room in a full Recycle Bin by itself, so nothing goes in that it cannot hold.
+fn ensure_fits(drive: &str, size: u64) -> Result<()> {
+    let root: Vec<u16> = drive.encode_utf16().chain([0]).collect();
+    let mut name = [0u16; 50];
+    // SAFETY: `root` is null-terminated, and the length is that of `name`.
+    let found = unsafe {
+        GetVolumeNameForVolumeMountPointW(root.as_ptr(), name.as_mut_ptr(), name.len() as u32)
+    };
+    ensure!(found != 0, std::io::Error::last_os_error());
+    let name = String::from_utf16_lossy(&name);
+    let volume = name
+        .split_once("Volume")
+        .and_then(|(_, id)| id.split_once('\\'))
+        .context("Windows returned an invalid drive name")?
+        .0;
     ensure!(
-        recycled.load(Ordering::SeqCst),
-        "Windows did not say that it is in the Recycle Bin"
+        setting(volume, "NukeOnDelete")?.unwrap_or(0) == 0,
+        "The Recycle Bin is turned off for this drive"
     );
+    let capacity = match setting(volume, "MaxCapacity")? {
+        Some(megabytes) => u64::from(megabytes) << 20,
+        // Windows starts with 5 to 10 percent.
+        None => volumes::find(&volumes::list()?, drive)?.total / 20,
+    };
+    ensure!(size <= capacity, "It is larger than the Recycle Bin");
     Ok(())
+}
+
+/// Six letters and digits, like the names Windows makes up.
+fn random_name() -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let mut number = RandomState::new().hash_one(());
+    let mut letter = || {
+        let letter = LETTERS[(number % LETTERS.len() as u64) as usize];
+        number /= LETTERS.len() as u64;
+        char::from(letter)
+    };
+    (0..6).map(|_| letter()).collect()
+}
+
+pub fn put(path: &Path, size: u64) -> Result<()> {
+    let original = path.to_str().context("The name is not valid text")?;
+    let drive = original
+        .get(..3)
+        .filter(|drive| drive.ends_with(":\\"))
+        .context("Only drives in this computer have a Recycle Bin")?;
+    ensure_fits(drive, size)?;
+    let bin = platform::own_folder(drive)?;
+    ensure!(
+        bin.is_dir(),
+        "This drive has no Recycle Bin yet. Delete any file on it in Explorer first"
+    );
+    let extension = path
+        .extension()
+        .map(|extension| format!(".{}", extension.to_string_lossy()))
+        .unwrap_or_default();
+    for _ in 0..20 {
+        let name = random_name() + &extension;
+        let (item, record) = (bin.join(format!("$R{name}")), bin.join(format!("$I{name}")));
+        // Renaming would replace a file with the same name.
+        if fs::symlink_metadata(&item).is_ok() {
+            continue;
+        }
+        let mut file = match fs::File::create_new(&record) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            file => file.context("Cannot write to the Recycle Bin")?,
+        };
+        let moved = file
+            .write_all(&encode_details(original, size, crate::now()))
+            .and_then(|()| fs::rename(path, &item));
+        if let Err(error) = moved {
+            drop(file);
+            fs::remove_file(&record).context("Cannot remove the record of a failed move")?;
+            return Err(error).context("Something may be using it");
+        }
+        platform::changed();
+        return Ok(());
+    }
+    bail!("Cannot find a free name in the Recycle Bin")
 }
 
 #[cfg(test)]
@@ -202,7 +142,7 @@ mod tests {
         let folder = Path::new(&folder).join("litterbox test");
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(folder.join("file"), vec![1; 100_000]).unwrap();
-        trash::put(&folder).unwrap();
+        trash::put(&folder, 100_000).unwrap();
         assert!(!folder.exists());
         let drives = volumes::list().unwrap();
         let drive = volumes::containing(&drives, &folder.to_string_lossy()).unwrap();
@@ -213,24 +153,26 @@ mod tests {
             .unwrap();
         let choice = trash::Choice {
             path: item.path.clone(),
-            trashed_at: item.trashed_at,
+            identity: item.identity.clone(),
         };
         let outcome = trash::purge(drive, &[choice]).remove(0);
         assert!(outcome.error.is_none(), "{:?}", outcome.error);
         assert!(!Path::new(&item.path).exists());
     }
 
-    /// Network drives have no Recycle Bin, so Windows would delete for good.
     #[test]
-    #[ignore = "needs an administrator, who can reach this computer's drives over the network"]
-    fn refuses_what_cannot_be_recycled() {
+    fn refuses_what_the_recycle_bin_cannot_hold() {
         let temp = tempfile::tempdir().unwrap();
-        let file = temp.path().join("file");
+        let file = temp.path().canonicalize().unwrap().join("file");
+        let file = file
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_string();
         std::fs::write(&file, "x").unwrap();
-        let shared = file.to_string_lossy().replacen(":\\", "$\\", 1);
-        let shared = Path::new(r"\\localhost").join(shared);
-        assert!(shared.exists(), "{} is not shared", shared.display());
-        assert!(put(&shared).is_err());
-        assert!(file.exists());
+        let refused = put(Path::new(&file), u64::MAX).unwrap_err();
+        assert!(refused.to_string().contains("larger"), "{refused}");
+        let shared = Path::new(r"\\localhost").join(file.replacen(":\\", "$\\", 1));
+        assert!(put(&shared, 1).is_err());
+        assert!(Path::new(&file).exists());
     }
 }

@@ -3,6 +3,7 @@ use crate::{
     DAY,
     apps::Apps,
     catalog::{Catalog, Clear, Kind, Match, Rule, Safety},
+    identity,
     notes::{self, Note, Notes},
     places::{Places, familiar},
     scan::{self, Gap, LargeFile},
@@ -21,6 +22,8 @@ use std::{
 #[derive(Clone, Debug, Serialize)]
 pub struct Item {
     pub path: String,
+    /// Tells this folder apart from another one that takes its place. Files have none.
+    pub identity: Option<String>,
     pub rule: String,
     /// The title without the name of this particular folder.
     pub group: String,
@@ -421,7 +424,10 @@ impl Builder<'_> {
         }
         let recent = is_recent(rule, modified, self.snapshot.finished);
         let path = path.to_string_lossy().into_owned();
+        let tree = &self.snapshot.tree;
         self.items.push(Item {
+            identity: dir
+                .map(|dir| identity::name(&self.snapshot.volume, tree.dirs[dir as usize].file)),
             rule: rule.id.clone(),
             owner: found.fill(&rule.owner),
             title: found.fill(title.as_ref().unwrap_or(&rule.title)),
@@ -576,6 +582,7 @@ pub(crate) mod tests {
         let dir = |parent, name: &str| Dir {
             parent,
             name: name.into(),
+            file: 0,
             size: 0,
             freeable: 0,
             files: 0,
@@ -620,7 +627,7 @@ pub(crate) mod tests {
             }],
         };
         let snapshot = serde_json::json!({
-            "version": 1,
+            "version": 2,
             "volume": volume,
             "started": NOW - 30,
             "finished": NOW,

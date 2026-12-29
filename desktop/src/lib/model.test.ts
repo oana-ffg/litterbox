@@ -14,6 +14,7 @@ import {
 
 const win = (path: string, extra: Partial<Win> = {}): Win => ({
   path,
+  identity: `id ${path}`,
   rule: "build.cargo",
   group: "Rust build output",
   owner: "Code projects",
@@ -56,15 +57,19 @@ describe("clean-up list", () => {
     expect(
       plans(
         [win("/a"), win("/a/target"), win("/Volumes/X/b", { mount: "/Volumes/X", rule: "npm" })],
-        [{ ...old, path: "/T/x", mount: "/" }],
+        [{ ...old, path: "/T/x", identity: "id x", mount: "/" }],
       ),
     ).toEqual([
       {
         mount: "/",
-        items: [{ path: "/a", rule: "build.cargo" }],
-        trash: [{ path: "/T/x", trashed_at: 7 }],
+        items: [{ path: "/a", rule: "build.cargo", identity: "id /a" }],
+        trash: [{ path: "/T/x", identity: "id x" }],
       },
-      { mount: "/Volumes/X", items: [{ path: "/Volumes/X/b", rule: "npm" }], trash: [] },
+      {
+        mount: "/Volumes/X",
+        items: [{ path: "/Volumes/X/b", rule: "npm", identity: "id /Volumes/X/b" }],
+        trash: [],
+      },
     ]);
   });
 
@@ -107,6 +112,7 @@ it("groups the Trash by day", () => {
   const items = [at(29, 1), at(28, 23), at(28, 1), at(24, 5), at(1, 0)].map(
     (trashed_at, index) => ({
       path: `${index}`,
+      identity: `${index}`,
       name: `${index}`,
       original: null,
       size: 1,

@@ -27,6 +27,7 @@
 
   let wins = $state<Win[] | null>(null);
   let trash = $state<DriveTrash[] | null>(null);
+  /** Identities, so something new under the same name is not chosen. */
   const chosen = new SvelteSet<string>();
   const chosenTrash = new SvelteSet<string>();
   const open = new SvelteSet<string>();
@@ -44,23 +45,29 @@
   async function load() {
     const found = await attempt(api.wins, "page");
     if (!found) return;
-    const ready = new Set(found.filter((win) => !win.blocked).map((win) => win.path));
+    const ready = new Map(
+      found.filter((win) => !win.blocked).map((win) => [win.path, win.identity]),
+    );
     if (applied === undefined || applied !== preselect) {
       applied = preselect;
       chosen.clear();
       const wanted =
         preselect ?? found.filter((win) => win.suggested && !win.blocked).map((win) => win.path);
-      for (const path of wanted) if (ready.has(path)) chosen.add(path);
+      for (const path of wanted) {
+        const identity = ready.get(path);
+        if (identity) chosen.add(identity);
+      }
       unknown = wanted.filter((path) => !ready.has(path));
     } else {
-      for (const path of chosen) if (!ready.has(path)) chosen.delete(path);
+      const present = new Set(ready.values());
+      for (const identity of chosen) if (!present.has(identity)) chosen.delete(identity);
     }
     wins = found;
   }
   async function loadTrash() {
     trash = (await attempt(api.trash, "trash")) ?? trash;
-    const present = new Set(trash?.flatMap((drive) => drive.items.map((item) => item.path)));
-    for (const path of chosenTrash) if (!present.has(path)) chosenTrash.delete(path);
+    const present = new Set(trash?.flatMap((drive) => drive.items.map((item) => item.identity)));
+    for (const identity of chosenTrash) if (!present.has(identity)) chosenTrash.delete(identity);
   }
 
   $effect(() => {
@@ -93,12 +100,12 @@
   ];
   const groups = $derived(groupWins(wins ?? []));
   const trashGroups = $derived((trash ?? []).flatMap((drive) => groupTrash(drive)));
-  const picked = $derived((wins ?? []).filter((win) => chosen.has(win.path)));
+  const picked = $derived((wins ?? []).filter((win) => chosen.has(win.identity)));
   const totals = $derived(selectionTotals(picked));
   const pickedTrash = $derived(
     (trash ?? []).flatMap((drive) =>
       drive.items
-        .filter((item) => chosenTrash.has(item.path))
+        .filter((item) => chosenTrash.has(item.identity))
         .map((item) => ({ ...item, mount: drive.mount })),
     ),
   );
@@ -117,14 +124,14 @@
   const trashSum = (group: TrashGroup) => group.items.reduce((total, item) => total + item.size, 0);
   const free = (group: Group) => group.items.filter((item) => !item.blocked);
 
-  function toggleAll(set: SvelteSet<string>, paths: string[]) {
-    const all = paths.every((path) => set.has(path));
-    for (const path of paths)
-      if (all) set.delete(path);
-      else set.add(path);
+  function toggleAll(set: SvelteSet<string>, identities: string[]) {
+    const all = identities.every((identity) => set.has(identity));
+    for (const identity of identities)
+      if (all) set.delete(identity);
+      else set.add(identity);
   }
-  function toggle(set: SvelteSet<string>, path: string) {
-    if (!set.delete(path)) set.add(path);
+  function toggle(set: SvelteSet<string>, key: string) {
+    if (!set.delete(key)) set.add(key);
   }
 
   function ask() {
@@ -141,8 +148,8 @@
     results = (await attempt(() => api.clear(plans(items, trash)))) ?? null;
     working = false;
     if (results) {
-      for (const { path } of items) chosen.delete(path);
-      for (const { path } of trash) chosenTrash.delete(path);
+      for (const { identity } of items) chosen.delete(identity);
+      for (const { identity } of trash) chosenTrash.delete(identity);
     }
   }
   const failed = $derived(results?.filter((result) => result.error) ?? []);
@@ -150,15 +157,15 @@
   const trashed = $derived(results?.reduce((sum, result) => sum + result.trashed, 0) ?? 0);
 </script>
 
-{#snippet box(set: SvelteSet<string>, paths: string[], label: string)}
-  {const picked = $derived(paths.filter((path) => set.has(path)).length)}
+{#snippet box(set: SvelteSet<string>, identities: string[], label: string)}
+  {const picked = $derived(identities.filter((identity) => set.has(identity)).length)}
   <input
     type="checkbox"
     aria-label={label}
-    checked={picked > 0 && picked === paths.length}
-    indeterminate={picked > 0 && picked < paths.length}
-    disabled={paths.length === 0 || working}
-    onchange={() => toggleAll(set, paths)}
+    checked={picked > 0 && picked === identities.length}
+    indeterminate={picked > 0 && picked < identities.length}
+    disabled={identities.length === 0 || working}
+    onchange={() => toggleAll(set, identities)}
   />
 {/snippet}
 
@@ -211,7 +218,7 @@
               <div class="row">
                 {@render box(
                   chosen,
-                  free(group).map((item) => item.path),
+                  free(group).map((item) => item.identity),
                   `${group.owner}: ${group.title}`,
                 )}
                 <button
@@ -240,7 +247,7 @@
                       {#each group.items as item (item.path)}
                         <li>
                           <div class="row small">
-                            {@render box(chosen, item.blocked ? [] : [item.path], item.path)}
+                            {@render box(chosen, item.blocked ? [] : [item.identity], item.path)}
                             <button
                               class="plain grow"
                               aria-expanded={details === item.path}
@@ -291,7 +298,7 @@
                 <div class="row">
                   {@render box(
                     chosenTrash,
-                    group.items.map((item) => item.path),
+                    group.items.map((item) => item.identity),
                     `Trash on ${drive.name}: ${group.label}`,
                   )}
                   <button
@@ -312,7 +319,7 @@
                       .sort((a, b) => b.size - a.size)
                       .slice(0, 200) as item (item.path)}
                       <li class="row small">
-                        {@render box(chosenTrash, [item.path], item.name)}
+                        {@render box(chosenTrash, [item.identity], item.name)}
                         <span class="grow">
                           <span>{item.name}</span>
                           {#if item.original}<span class="path">{item.original}</span>{/if}

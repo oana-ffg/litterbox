@@ -1,7 +1,12 @@
 //! Directory listing through `getattrlistbulk`, which returns names, allocated sizes and APFS
 //! clone details for a whole directory in a few system calls and never downloads iCloud files.
-use super::{Clones, Contents, Entry, FileEntry, Shared};
-use std::{ffi::CString, io, os::fd::FromRawFd, path::Path};
+use super::{Clones, Contents, Entry, FileEntry, Place, Shared};
+use std::{
+    ffi::CString,
+    io,
+    os::{fd::FromRawFd, unix::fs::MetadataExt},
+    path::Path,
+};
 
 const CMN_NAME: u32 = 0x1;
 const CMN_DEVID: u32 = 0x2;
@@ -203,6 +208,7 @@ fn parse(bytes: &[u8], device: u64) -> io::Result<Option<Entry>> {
             } else {
                 Contents::Here
             },
+            file: id,
         }));
     }
     let links = if file & FILE_LINKCOUNT != 0 {
@@ -249,28 +255,25 @@ fn parse(bytes: &[u8], device: u64) -> io::Result<Option<Entry>> {
     })))
 }
 
-const SCOPE_PROCESS: i32 = 0;
-fn set_policy(kind: i32, policy: i32) -> io::Result<()> {
-    unsafe extern "C" {
-        fn setiopolicy_np(kind: i32, scope: i32, policy: i32) -> i32;
-    }
-    // SAFETY: plain integer arguments; the call only changes this process's I/O policy.
-    match unsafe { setiopolicy_np(kind, SCOPE_PROCESS, policy) } {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
-    }
+pub(super) fn place_of(path: &Path) -> io::Result<Place> {
+    let data = std::fs::symlink_metadata(path)?;
+    Ok(Place {
+        device: data.dev(),
+        file: data.ino(),
+        links: data.nlink(),
+    })
 }
 
 pub(super) fn never_download() -> io::Result<()> {
     const TYPE_MATERIALIZE: i32 = 3;
+    const SCOPE_PROCESS: i32 = 0;
     const OFF: i32 = 1;
-    set_policy(TYPE_MATERIALIZE, OFF)
-}
-
-/// Background scans yield the disk.
-pub(super) fn set_priority(background: bool) -> io::Result<()> {
-    const TYPE_DISK: i32 = 0;
-    const DEFAULT: i32 = 0;
-    const UTILITY: i32 = 4;
-    set_policy(TYPE_DISK, if background { UTILITY } else { DEFAULT })
+    unsafe extern "C" {
+        fn setiopolicy_np(kind: i32, scope: i32, policy: i32) -> i32;
+    }
+    // SAFETY: plain integer arguments; the call only changes this process's I/O policy.
+    match unsafe { setiopolicy_np(TYPE_MATERIALIZE, SCOPE_PROCESS, OFF) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }

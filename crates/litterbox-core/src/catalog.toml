@@ -21,6 +21,8 @@
 #          [command] Run the owner's own cleanup command. `{path}` pins it to this folder, and
 #                    NAME=value in front of the program sets a variable.
 # quiet_days  Suggest it only when nothing inside changed for this many days.
+# repositories  True when the owner keeps its own copies of Git repositories in it. Anywhere else, a
+#          repository could be somebody's work, so a folder with one is not cleared.
 # running  Processes that must be closed first.
 # effect   What happens after clearing it.
 # tip      How to deal with it when LitterBox does not clear it.
@@ -265,6 +267,7 @@ title = "Package cache"
 kind = "cache"
 safety = "safe"
 clear = ["uv", "cache", "clean", "--cache-dir", "{path}"]
+repositories = true
 running = ["uv"]
 what = "Python packages uv downloaded. Projects often share these files, so clearing it can free less than its size."
 effect = "uv downloads packages again the next time a project needs them."
@@ -277,6 +280,7 @@ title = "Package cache"
 kind = "cache"
 safety = "safe"
 clear = ["uv", "cache", "clean", "--cache-dir", "{path}"]
+repositories = true
 running = ["uv"]
 what = "Python packages uv downloaded."
 effect = "uv downloads packages again the next time a project needs them."
@@ -342,10 +346,9 @@ path = "~/Library/pnpm/store"
 owner = "pnpm"
 title = "Package store"
 kind = "cache"
-safety = "safe"
-clear = ["pnpm", "store", "prune", "--store-dir", "{path}"]
-what = "Packages shared by every pnpm project on this drive. Only packages no project uses can be cleared."
-effect = "Unused packages are downloaded again if a project needs them later."
+safety = "keep"
+what = "Packages shared by every pnpm project on this drive."
+tip = "Run `pnpm store prune` to remove the packages that no project uses any more. LitterBox does not run it, because pnpm also cleans folders outside this one."
 
 [[rule]]
 id = "pnpm.windows"
@@ -353,10 +356,9 @@ path = "%LOCALAPPDATA%/pnpm/store"
 owner = "pnpm"
 title = "Package store"
 kind = "cache"
-safety = "safe"
-clear = ["pnpm", "store", "prune", "--store-dir", "{path}"]
-what = "Packages shared by every pnpm project on this drive. Only packages no project uses can be cleared."
-effect = "Unused packages are downloaded again if a project needs them later."
+safety = "keep"
+what = "Packages shared by every pnpm project on this drive."
+tip = "Run `pnpm store prune` to remove the packages that no project uses any more. LitterBox does not run it, because pnpm also cleans folders outside this one."
 
 [[rule]]
 id = "homebrew.cache"
@@ -366,6 +368,7 @@ title = "Downloaded installers"
 kind = "cache"
 safety = "safe"
 clear = "contents"
+repositories = true
 what = "Installers Homebrew keeps after installing or updating."
 effect = "Nothing changes for installed tools."
 
@@ -410,6 +413,7 @@ title = "Swift package cache"
 kind = "cache"
 safety = "safe"
 clear = "contents"
+repositories = true
 running = ["Xcode", "xcodebuild", "swift-build"]
 what = "Swift packages that Xcode and Swift downloaded."
 effect = "They are downloaded again on the next build."
@@ -466,6 +470,7 @@ title = "Downloaded crates"
 kind = "cache"
 safety = "safe"
 clear = "contents"
+repositories = true
 running = ["cargo", "rustc"]
 what = "Source code of every Rust dependency you have built."
 effect = "Cargo downloads the crates again on the next build."
@@ -478,6 +483,7 @@ title = "Downloaded crates (Git)"
 kind = "cache"
 safety = "safe"
 clear = "contents"
+repositories = true
 running = ["cargo", "rustc"]
 what = "Rust dependencies that come straight from Git."
 effect = "Cargo downloads them again on the next build."
@@ -499,7 +505,7 @@ owner = "Go"
 title = "Module cache"
 kind = "cache"
 safety = "safe"
-clear = ["GOMODCACHE={path}", "go", "clean", "-modcache"]
+clear = ["GOMODCACHE={path}", "GOENV=off", "GOFLAGS=", "GOTOOLCHAIN=local", "go", "clean", "-modcache"]
 what = "Go packages that were downloaded."
 effect = "Go downloads them again on the next build."
 
@@ -627,6 +633,7 @@ title = "Build output (DerivedData)"
 kind = "build"
 safety = "safe"
 clear = "contents"
+repositories = true
 running = ["Xcode", "xcodebuild"]
 what = "Compiled apps, indexes and logs for every project built with Xcode."
 effect = "The next build of each project starts from scratch."
@@ -735,8 +742,8 @@ needs = ["parent:dotnet", "self:dotnet-assets"]
 owner = "Code projects"
 title = ".NET build files: {project}"
 kind = "build"
-safety = "safe"
-clear = "delete"
+safety = "check"
+clear = "trash"
 quiet_days = 3
 running = ["dotnet", "devenv", "MSBuild"]
 what = "Intermediate files from .NET builds."

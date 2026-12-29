@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Plan } from "../src/lib/api";
-import { calls, useDemo, wins } from "./demo";
+import { calls, change, useDemo, wins } from "./demo";
 
 test("shows what uses the space and explains it", async ({ page }, info) => {
   await useDemo(page);
@@ -46,6 +46,20 @@ test("ticks only what is safe and free to clear, and asks before clearing", asyn
   const paths = plans.flatMap((plan) => plan.items.map((item) => item.path));
   expect(paths.sort()).toEqual([...expected, "/Users/sam/.codex/archived_sessions"].sort());
   expect(plans[0].trash.map((item) => item.path)).toEqual(["/Users/sam/.Trash/old-build"]);
+});
+
+test("forgets a tick when another folder takes the place of the ticked one", async ({ page }) => {
+  await useDemo(page);
+  await page.getByRole("button", { name: /^Clean up/ }).click();
+  const cache = page.getByLabel("npm: Download cache");
+  await expect(cache).toBeChecked();
+  const same = wins.map((win) => ({ ...win, freeable: win.freeable / 2 }));
+  await change(page, { wins: same });
+  await expect(page.getByText("3.0 GB", { exact: true })).toBeVisible();
+  await expect(cache).toBeChecked();
+  const replaced = wins.map((win) => (win.owner === "npm" ? { ...win, identity: "new" } : win));
+  await change(page, { wins: replaced });
+  await expect(cache).not.toBeChecked();
 });
 
 test("shows only what an agent picked", async ({ page }) => {

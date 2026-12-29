@@ -48,8 +48,25 @@ struct FileEntry {
     shared: Option<Shared>,
 }
 enum Entry {
-    Directory { name: Box<str>, contents: Contents },
+    Directory {
+        name: Box<str>,
+        contents: Contents,
+        file: u64,
+    },
     File(FileEntry),
+}
+
+/// Where the file system keeps something, whatever its name.
+#[derive(Clone, Copy)]
+pub(crate) struct Place {
+    pub device: u64,
+    /// The file system's number for a file or folder.
+    pub file: u64,
+    pub links: u64,
+}
+/// Does not follow links.
+pub(crate) fn place_of(path: &Path) -> io::Result<Place> {
+    platform::place_of(path)
 }
 
 /// Where a folder's contents are.
@@ -78,6 +95,8 @@ pub enum Gap {
 pub struct Dir {
     pub parent: u32,
     pub name: Box<str>,
+    /// The file system's number for this folder. Another folder with the same path has another.
+    pub file: u64,
     /// Bytes in this whole subtree, with shared blocks counted once on the volume.
     pub size: u64,
     /// Bytes that deleting this subtree would free.
@@ -166,7 +185,7 @@ pub struct Progress {
 
 pub struct Options<'a> {
     pub root: &'a Path,
-    /// Uses fewer threads and low-priority disk access.
+    /// Uses fewer threads, and on Windows also low-priority disk access.
     pub background: bool,
     /// Absolute paths that are recorded as [`Gap::Private`] instead of being opened.
     pub private: &'a [PathBuf],
@@ -206,6 +225,9 @@ pub fn never_download() -> Result<()> {
 
 pub fn scan(options: &Options, progress: &Progress) -> Result<Tree> {
     never_download()?;
+    // Not on macOS: its lower disk priorities stop almost completely while anything else uses the
+    // drive (2 instead of 1,000 folders per second), so a scan would not end.
+    #[cfg(windows)]
     platform::set_priority(options.background).context("Cannot set the scan's disk priority")?;
     let cores = std::thread::available_parallelism().map_or(4, usize::from);
     let threads = if options.background {
@@ -217,10 +239,11 @@ pub fn scan(options: &Options, progress: &Progress) -> Result<Tree> {
         .num_threads(threads)
         .thread_name(|index| format!("scan-{index}"))
         .build()?;
+    let place = place_of(options.root)
+        .with_context(|| format!("Cannot read {}", options.root.display()))?;
     let walk = Walk {
         options,
-        device: device_of(options.root)
-            .with_context(|| format!("Cannot read {}", options.root.display()))?,
+        device: place.device,
         next: AtomicU32::new(1),
         progress,
         workers: (0..threads)
@@ -234,7 +257,15 @@ pub fn scan(options: &Options, progress: &Progress) -> Result<Tree> {
             .collect(),
     };
     let root = options.root.to_path_buf();
-    pool.scope(|scope| walk.visit(scope, 0, NONE, ("".into(), Contents::Here), root));
+    pool.scope(|scope| {
+        walk.visit(
+            scope,
+            0,
+            NONE,
+            ("".into(), Contents::Here, place.file),
+            root,
+        )
+    });
     anyhow::ensure!(
         !progress.cancelled.load(Ordering::Relaxed),
         "Scan cancelled"
@@ -256,24 +287,13 @@ pub fn scan(options: &Options, progress: &Progress) -> Result<Tree> {
     Ok(tree)
 }
 
-#[cfg(unix)]
-fn device_of(path: &Path) -> io::Result<u64> {
-    use std::os::unix::fs::MetadataExt;
-    Ok(std::fs::symlink_metadata(path)?.dev())
-}
-#[cfg(windows)]
-fn device_of(path: &Path) -> io::Result<u64> {
-    // Reparse points mark every volume boundary on Windows, so only existence matters here.
-    std::fs::symlink_metadata(path).map(|_| 0)
-}
-
 impl<'a> Walk<'a> {
     fn visit<'s>(
         &'s self,
         scope: &rayon::Scope<'s>,
         id: u32,
         parent: u32,
-        (name, contents): (Box<str>, Contents),
+        (name, contents, file): (Box<str>, Contents, u64),
         path: PathBuf,
     ) where
         'a: 's,
@@ -284,6 +304,7 @@ impl<'a> Walk<'a> {
         let mut dir = Dir {
             parent,
             name,
+            file,
             size: 0,
             freeable: 0,
             files: 0,
@@ -317,19 +338,25 @@ impl<'a> Walk<'a> {
                 if extra.parent() == Some(&path)
                     && dir.gap.is_some()
                     && let Some(name) = extra.file_name()
+                    && let Ok(place) = place_of(extra)
                 {
                     entries.push(Entry::Directory {
                         name: name.to_string_lossy().into(),
                         contents: Contents::Here,
+                        file: place.file,
                     });
                 }
             }
             for entry in entries.drain(..) {
                 match entry {
-                    Entry::Directory { name, contents } => {
+                    Entry::Directory {
+                        name,
+                        contents,
+                        file,
+                    } => {
                         dir.markers |= markers::of(&name, true);
                         if contents != Contents::Link {
-                            children.push((name, contents));
+                            children.push((name, contents, file));
                         }
                     }
                     Entry::File(file) => {

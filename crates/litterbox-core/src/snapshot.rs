@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// Smaller folders only count towards the folder they are in.
 pub(crate) const SMALLEST: u64 = 4 << 20;
 const DAILY: i64 = 14;
@@ -74,7 +74,7 @@ pub fn take(
     })
 }
 
-fn scan_root(volume: &Volume) -> PathBuf {
+pub(crate) fn scan_root(volume: &Volume) -> PathBuf {
     if cfg!(target_os = "macos") && volume.mount == "/" {
         places::MAC_DATA.into()
     } else {
@@ -154,7 +154,8 @@ pub fn history(store: &Store, volume: &Volume) -> Result<Vec<i64>> {
     Ok(times)
 }
 
-pub fn load(store: &Store, volume: &Volume, finished: i64) -> Result<Snapshot> {
+/// `None` when the drive was connected in another place then, so none of the paths fit.
+pub fn load(store: &Store, volume: &Volume, finished: i64) -> Result<Option<Snapshot>> {
     let path = folder(store, volume).join(format!("{finished}.json.gz"));
     let file = File::open(&path).with_context(|| format!("Cannot open {}", path.display()))?;
     let snapshot: Snapshot = serde_json::from_reader(BufReader::new(GzDecoder::new(file)))
@@ -164,13 +165,14 @@ pub fn load(store: &Store, volume: &Volume, finished: i64) -> Result<Snapshot> {
         "{} was saved by a different version of LitterBox",
         path.display()
     );
-    Ok(snapshot)
+    Ok((snapshot.volume.mount == volume.mount).then_some(snapshot))
 }
 
 pub fn latest(store: &Store, volume: &Volume) -> Result<Option<Snapshot>> {
-    let last = history(store, volume)?.pop();
-    last.map(|finished| load(store, volume, finished))
-        .transpose()
+    match history(store, volume)?.pop() {
+        Some(finished) => load(store, volume, finished),
+        None => Ok(None),
+    }
 }
 
 pub fn save(store: &Store, snapshot: &Snapshot) -> Result<()> {

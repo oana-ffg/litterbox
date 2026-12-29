@@ -73,6 +73,9 @@ pub struct Rule {
     #[serde(default)]
     pub running: Vec<String>,
     pub quiet_days: Option<u32>,
+    /// The owner keeps its own copies of Git repositories in it.
+    #[serde(default)]
+    pub repositories: bool,
 }
 
 /// Part of a folder-name pattern.
