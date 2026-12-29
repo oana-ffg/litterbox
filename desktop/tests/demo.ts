@@ -64,6 +64,17 @@ export const wins: Win[] = [
     effect: "Those archived conversations can no longer be opened.",
   }),
 ];
+/** On another drive than the rest. */
+export const archived = win(
+  "/Volumes/Archive/scratch/target",
+  "Code projects",
+  "Rust build output",
+  84,
+  {
+    kind: "build",
+    mount: "/Volumes/Archive",
+  },
+);
 const kept = (path: string, owner: string, title: string, gigabytes: number, extra: Partial<Win>) =>
   win(path, owner, title, gigabytes, { safety: "keep", clear: false, effect: null, ...extra });
 const items = [
@@ -109,7 +120,7 @@ const report: Report = {
   unexplained: 406 * GB - scanned - 17 * GB,
   unread: [{ path: "/private/var/protected", reason: "The system does not allow access" }],
 };
-const overview: Overview = {
+export const overview: Overview = {
   windows: false,
   full_access: true,
   warn_at: [20, 10],
@@ -117,6 +128,7 @@ const overview: Overview = {
   problems: {},
   drives: [
     {
+      id: "startup",
       mount: "/",
       name: "Macintosh HD",
       kind: "startup",
@@ -130,6 +142,7 @@ const overview: Overview = {
       trash: 9.5 * GB,
     },
     {
+      id: "archive",
       mount: "/Volumes/Archive",
       name: "Archive",
       kind: "drive",
@@ -137,14 +150,14 @@ const overview: Overview = {
       free: 1210 * GB,
       free_percent: 60.5,
       watched: true,
-      scanned_at: null,
+      scanned_at: report.scanned_at,
       days_left: null,
-      ready: 0,
+      ready: 84 * GB,
       trash: 0,
     },
   ],
 };
-const trash: DriveTrash[] = [
+export const trash: DriveTrash[] = [
   {
     mount: "/",
     name: "Macintosh HD",
@@ -228,7 +241,7 @@ export async function useDemo(page: Page, label = "main", answers: Record<string
   const all = {
     overview,
     report,
-    wins,
+    wins: [...wins, archived],
     trash,
     changes,
     preferences,
@@ -253,10 +266,11 @@ export async function useDemo(page: Page, label = "main", answers: Record<string
   await page.addInitScript(
     ([answers, label]) => {
       const calls: { command: string; input: unknown }[] = [];
-      const listeners: ((event: unknown) => void)[] = [];
-      const changed = (newAnswers: Record<string, unknown>) => {
+      const listeners: { event: string; handler: (event: unknown) => void }[] = [];
+      const changed = (newAnswers: Record<string, unknown>, event: string) => {
         Object.assign(answers, newAnswers);
-        for (const listener of listeners) listener({ event: "changed", payload: null });
+        for (const listener of listeners)
+          if (listener.event === event) listener.handler({ event, payload: null });
       };
       Object.assign(window, {
         calls,
@@ -266,13 +280,16 @@ export async function useDemo(page: Page, label = "main", answers: Record<string
           transformCallback: (callback: (event: unknown) => void) => callback,
           invoke: async (command: string, input: unknown) => {
             if (command === "plugin:event|listen") {
-              const { event, handler } = input as { event: string; handler: () => void };
-              if (event === "changed") listeners.push(handler);
+              listeners.push(input as (typeof listeners)[number]);
               return 0;
             }
             calls.push({ command, input });
             const answer = (answers as Record<string, unknown>)[command];
             if (answer && typeof answer === "object" && "fails" in answer) throw answer.fails;
+            if (answer && typeof answer === "object" && "late" in answer) {
+              await new Promise((done) => setTimeout(done, 300));
+              return answer.late;
+            }
             return answer;
           },
         },
@@ -285,10 +302,11 @@ export async function useDemo(page: Page, label = "main", answers: Record<string
 }
 
 /** Changes what the app answers and tells the windows about it, as a scan would. */
-export const change = (page: Page, answers: Record<string, unknown>) =>
+export const change = (page: Page, answers: Record<string, unknown>, event = "changed") =>
   page.evaluate(
-    (answers) => (window as unknown as { changed: (answers: unknown) => void }).changed(answers),
-    answers,
+    ([answers, event]) =>
+      (window as unknown as { changed: (...input: unknown[]) => void }).changed(answers, event),
+    [answers, event] as const,
   );
 
 export const calls = (page: Page, command: string) =>

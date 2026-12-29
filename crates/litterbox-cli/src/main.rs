@@ -75,8 +75,11 @@ enum Commands {
         #[arg(long, default_value_t = 7)]
         days: u32,
     },
-    /// List what can be cleared on every drive
-    Wins,
+    /// List what can be cleared, drive by drive
+    Wins {
+        /// Mount point, name or drive letter [default: every drive that was scanned]
+        drive: Option<String>,
+    },
     /// Move items from `wins` to the Trash. Only shows what would happen unless --apply is given
     Clean {
         /// Paths from `wins`
@@ -283,14 +286,30 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 output::changes(&changes)
             }
         }
-        Commands::Wins => {
-            let views = context.views(&Knowledge::load(store)?, cli.fresh)?;
-            let mut items: Vec<&Item> = views.iter().flat_map(cleanup::wins).collect();
-            items.sort_by_key(|item| (!item.suggested, std::cmp::Reverse(item.freeable)));
+        Commands::Wins { drive } => {
+            let knowledge = Knowledge::load(store)?;
+            let views = match drive {
+                Some(drive) => {
+                    vec![context.view(context.volume(Some(drive))?, &knowledge, cli.fresh)?]
+                }
+                None => context.views(&knowledge, cli.fresh)?,
+            };
+            let mut drives = Vec::new();
+            for view in &views {
+                let mut items = cleanup::wins(view);
+                items.sort_by_key(|item| (!item.suggested, std::cmp::Reverse(item.freeable)));
+                drives.push((&view.report, items));
+            }
             if cli.json {
-                print_json(&items)?
+                let all = drives.iter().flat_map(|(report, items)| {
+                    let mount = &report.mount;
+                    items.iter().map(move |item| output::Win { mount, item })
+                });
+                print_json(&all.collect::<Vec<_>>())?
             } else {
-                output::wins(&items)
+                for (report, items) in &drives {
+                    output::wins(&report.name, items);
+                }
             }
         }
         Commands::Clean { paths, safe, apply } => {
@@ -353,15 +372,15 @@ fn run(cli: &Cli) -> Result<ExitCode> {
 
 fn absolute(path: &str) -> Result<String> {
     let path = std::path::absolute(path).with_context(|| format!("Cannot read the path {path}"))?;
-    let text = path.to_string_lossy();
+    let mut text = path.to_string_lossy().into_owned();
+    // Windows also accepts `c:\`, but scans say `C:\`.
+    if cfg!(windows) && text.as_bytes().get(1) == Some(&b':') {
+        text[..1].make_ascii_uppercase();
+    }
     let trimmed = text.trim_end_matches(['/', '\\']);
     // `/` and `C:\` keep their separator.
     let root = path.parent().is_none();
-    Ok(if root {
-        text.into_owned()
-    } else {
-        trimmed.into()
-    })
+    Ok(if root { text } else { trimmed.into() })
 }
 
 /// The scan that Ctrl-C stops. Without one, Ctrl-C ends the program as usual.

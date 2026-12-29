@@ -50,8 +50,11 @@ impl Volume {
     }
 }
 
+/// Every connected drive. The startup drive comes first.
 pub fn list() -> Result<Vec<Volume>> {
-    platform::list()
+    let mut volumes = platform::list()?;
+    volumes.sort_by_key(|volume| (volume.kind as u8, volume.mount.to_lowercase()));
+    Ok(volumes)
 }
 
 /// Finds a drive by mount point, name, or drive letter.
@@ -319,7 +322,6 @@ mod platform {
                 reserved,
             });
         }
-        volumes.sort_by_key(|volume| (volume.kind as u8, volume.name.to_lowercase()));
         Ok(volumes)
     }
 }
@@ -434,10 +436,8 @@ mod tests {
     #[test]
     fn lists_the_startup_drive_of_this_computer() {
         let volumes = list().unwrap();
-        let startup = volumes
-            .iter()
-            .find(|volume| volume.kind == VolumeKind::Startup)
-            .unwrap();
+        let startup = &volumes[0];
+        assert_eq!(startup.kind, VolumeKind::Startup);
         assert!(startup.total > startup.free && startup.free > 0);
     }
 }

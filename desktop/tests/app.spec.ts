@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Plan } from "../src/lib/api";
-import { calls, change, useDemo, wins } from "./demo";
+import { archived, calls, change, overview, trash, useDemo, wins } from "./demo";
 
 test("shows what uses the space and explains it", async ({ page }, info) => {
   await useDemo(page);
@@ -44,6 +44,70 @@ test("ticks only what is safe and free to clear, and asks before clearing", asyn
   const paths = plans.flatMap((plan) => plan.items.map((item) => item.path));
   expect(paths.sort()).toEqual([...expected, "/Users/sam/.codex/archived_sessions"].sort());
   expect(plans[0].trash.map((item) => item.path)).toEqual(["/Users/sam/.Trash/old-build"]);
+});
+
+test("clears one drive at a time, starting with the internal one", async ({ page }, info) => {
+  await useDemo(page);
+  await page.getByRole("button", { name: /^Clean up/ }).click();
+  await expect(page.getByRole("heading", { name: "Clean up Macintosh HD" })).toBeVisible();
+  await expect(page.getByText("84.0 GB", { exact: true })).toBeHidden();
+  await page.getByLabel("Trash on Macintosh HD: Today").check();
+
+  await page.getByRole("button", { name: /^Archive/ }).click();
+  await expect(page.getByRole("heading", { name: "Clean up Archive" })).toBeVisible();
+  await expect(page.getByLabel("npm: Download cache")).toBeHidden();
+  await expect(page.getByText("Nothing in it.")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("other-drive.png") });
+  await page.getByRole("button", { name: "Clear…" }).click();
+  await page.getByRole("button", { name: "Move 84.0 GB to the Trash" }).click();
+  const { path, rule, identity, recent } = archived;
+  expect(await calls(page, "clear")).toEqual([
+    {
+      plans: [{ mount: "/Volumes/Archive", items: [{ path, rule, identity, recent }], trash: [] }],
+    },
+  ]);
+
+  await page.getByRole("button", { name: /^Macintosh HD/ }).click();
+  await expect(page.getByLabel("npm: Download cache")).toBeChecked();
+  await expect(page.getByLabel("Trash on Macintosh HD: Today")).toBeChecked();
+});
+
+test("takes a question back when its drive is gone", async ({ page }) => {
+  const dialog = page.getByRole("dialog");
+  const [startup, archive] = overview.drives;
+  await useDemo(page);
+  await page.getByRole("button", { name: /^Clean up/ }).click();
+  const ask = async () => {
+    await page.getByRole("button", { name: /^Archive/ }).click();
+    await page.getByRole("button", { name: "Clear…" }).click();
+    await expect(dialog).toBeVisible();
+  };
+  await ask();
+  // Free space is measured every minute, and that changes nothing here.
+  await change(page, { overview: structuredClone(overview) }, "space");
+  await expect(dialog).toBeVisible();
+
+  // Another drive under the same name.
+  const work = { ...archive, id: "work" };
+  const other = { ...archived, path: "/Volumes/Archive/work/target", identity: "disk:work" };
+  const news = { overview: { ...overview, drives: [startup, work] }, wins: [...wins, other] };
+  await change(page, news, "space");
+  await expect(dialog).toBeHidden();
+  await page.getByRole("button", { name: /^Code projects/ }).click();
+  await expect(page.getByText(other.path)).toBeVisible();
+
+  // Gone, while a copy with the same identity stays.
+  const copy = { ...archive, id: startup.id };
+  await change(page, {
+    overview: { ...overview, drives: [startup, copy] },
+    wins: [...wins, archived],
+  });
+  await page.getByLabel("Code projects: Rust build output").check();
+  await ask();
+  await change(page, { overview: { ...overview, drives: [startup] } }, "space");
+  await expect(page.getByRole("heading", { name: "Clean up Macintosh HD" })).toBeVisible();
+  await expect(dialog).toBeHidden();
+  expect(await calls(page, "clear")).toEqual([]);
 });
 
 test("empties or puts back what it just cleared, and nothing else", async ({ page }, info) => {
@@ -103,6 +167,32 @@ test("forgets a tick when the folder is no longer what was ticked", async ({ pag
   }
 });
 
+test("does not carry a tick over to a copy of the drive", async ({ page }) => {
+  const mount = "/Volumes/Archive";
+  await useDemo(page, "main", {
+    wins: [...wins, ...wins.map((win) => ({ ...win, mount }))],
+    trash: [trash[0], { ...trash[0], mount, name: "Archive" }],
+  });
+  await page.getByRole("button", { name: /^Clean up/ }).click();
+  await page.getByLabel("Trash on Macintosh HD: Today").check();
+  await page.getByLabel("Codex: Archived conversations").check();
+  await page.getByRole("button", { name: /^Archive/ }).click();
+  await expect(page.getByLabel("npm: Download cache")).toBeChecked();
+  await expect(page.getByLabel("Codex: Archived conversations")).not.toBeChecked();
+  await expect(page.getByLabel("Trash on Archive: Today")).not.toBeChecked();
+});
+
+test("ignores an old answer that comes late", async ({ page }) => {
+  await useDemo(page);
+  await page.getByRole("button", { name: /^Clean up/ }).click();
+  await expect(page.getByLabel("npm: Download cache")).toBeVisible();
+  await change(page, { wins: { late: [] } });
+  await change(page, { wins: wins.filter((win) => win.owner !== "npm") });
+  await expect(page.getByLabel("npm: Download cache")).toBeHidden();
+  await page.waitForTimeout(400);
+  await expect(page.getByLabel("uv (Python): Package cache")).toBeVisible();
+});
+
 test("shows only what an agent picked", async ({ page }) => {
   const select = ["/Users/sam/.npm/_cacache", "/Users/sam/Library/Caches/Google/Chrome"];
   await useDemo(page, "main", { take_request: { select, browse: null } });
@@ -110,6 +200,17 @@ test("shows only what an agent picked", async ({ page }) => {
   await expect(page.getByLabel("npm: Download cache")).toBeChecked();
   await expect(page.getByLabel("Code projects: Rust build output").first()).not.toBeChecked();
   await expect(page.getByText("These are in use or cannot be cleared here:")).toBeVisible();
+});
+
+test("shows the drive an agent picked from, and names the others", async ({ page }) => {
+  const select = [archived.path, "/Users/sam/.npm/_cacache"];
+  await useDemo(page, "main", { take_request: { select, browse: null } });
+  await expect(page.getByRole("heading", { name: "Clean up Archive" })).toBeVisible();
+  await expect(page.getByLabel("Code projects: Rust build output")).toBeChecked();
+  await expect(page.getByText("It also picked things on Macintosh HD.")).toBeVisible();
+  await page.getByRole("button", { name: /^Macintosh HD/ }).click();
+  await expect(page.getByLabel("npm: Download cache")).toBeChecked();
+  await expect(page.getByLabel("Code projects: Rust build output").first()).not.toBeChecked();
 });
 
 test("shows failures", async ({ page }) => {
@@ -132,6 +233,8 @@ test("fits the panel to its contents", async ({ page }, info) => {
   await page.setViewportSize({ width: 340, height: 420 });
   await useDemo(page, "panel");
   await expect(page.getByText("88.0 GB free")).toBeVisible();
+  await expect(page.locator(".drive").first()).toContainText("60.5 GB");
+  await expect(page.locator(".drive").last()).toContainText("84.0 GB");
   await expect
     .poll(async () => (await calls(page, "resize_panel")).at(-1))
     .toEqual({

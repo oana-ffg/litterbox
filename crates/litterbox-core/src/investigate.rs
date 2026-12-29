@@ -80,7 +80,7 @@ pub fn about_path(found: &Explanation, cli: &str) -> String {
 pub fn about_drive(report: &Report, cli: &str) -> String {
     format!(
         "What is filling up {} on this {COMPUTER}? {} of {} is free.\n\n\
-         Start with `{cli} report {mount} --json`, then `{cli} changes {mount} --json` for what grew and `{cli} wins --json` for what can be cleared. They read a saved scan, so there is no need to run du.\n\n\
+         Start with `{cli} report {mount} --json`, then `{cli} changes {mount} --json` for what grew and `{cli} wins {mount} --json` for what can be cleared. They read a saved scan, so there is no need to run du.\n\n\
          Only look. Do not delete, move or change anything. Show me a table of the biggest items with their size, what they are, whether they are safe to clear, and what grew recently. End with the cleanups you recommend, largest first.",
         plain(&report.name),
         human(report.free),
