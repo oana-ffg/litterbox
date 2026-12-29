@@ -275,9 +275,8 @@ impl Catalog {
     }
 
     /// Where links lead that replace something known, or a folder on the way to it. It was moved
-    /// there, so it does not belong to whatever it is in now.
+    /// there, so it does not belong to whatever it is in now. Fails when it cannot look everywhere.
     pub(crate) fn moved(&self, places: &Places) -> Result<Vec<PathBuf>> {
-        let private = places.private();
         let mut moved = Vec::new();
         for rule in &self.rules {
             let Some(path) = rule.place(places) else {
@@ -298,10 +297,7 @@ impl Catalog {
                 let name = parse_name(name);
                 let mut next = Vec::new();
                 for folder in &found {
-                    // macOS would ask for permission to look in these.
-                    if !private.contains(folder) || matches!(&name[..], [Part::Text(_)]) {
-                        next.extend(entries(folder, &name)?);
-                    }
+                    next.extend(entries(folder, &name)?);
                 }
                 for path in &next {
                     if fs::symlink_metadata(path)?.is_symlink() {
@@ -543,10 +539,22 @@ fn entries(folder: &Path, name: &Name) -> Result<Vec<PathBuf>> {
         return Ok(exists.then_some(path).into_iter().collect());
     }
     let mut found = Vec::new();
-    for entry in reachable(fs::read_dir(folder), folder)?
-        .into_iter()
-        .flatten()
+    let listed = fs::read_dir(folder);
+    if let Err(error) = &listed
+        && error.kind() == io::ErrorKind::PermissionDenied
     {
+        // Links in it still work for the programs that know their names.
+        let hint = if cfg!(target_os = "macos") {
+            ". Give LitterBox Full Disk Access in System Settings"
+        } else {
+            ""
+        };
+        bail!(
+            "LitterBox cannot look for moved folders in {}{hint}",
+            folder.display()
+        );
+    }
+    for entry in reachable(listed, folder)?.into_iter().flatten() {
         let entry = entry?;
         if matches(name, &entry.file_name().to_string_lossy(), &mut Vec::new()) {
             found.push(entry.path());
@@ -555,8 +563,8 @@ fn entries(folder: &Path, name: &Name) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// `None` for what does not exist or cannot be opened. That is never in a folder that is about to
-/// be cleared, because LitterBox saw all of that one.
+/// `None` for what does not exist or cannot be reached. A path that cannot be reached is never in a
+/// folder that is about to be cleared, because LitterBox saw all of that one.
 fn reachable<T>(result: io::Result<T>, path: &Path) -> Result<Option<T>> {
     use io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
     match result {

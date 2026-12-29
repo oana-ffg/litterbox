@@ -666,6 +666,7 @@ mod tests {
                 "Library/Application Support/Editor",
                 path.join("inner/file"),
             ),
+            ("Pictures/Old.photoslibrary", path.join("inner")),
         ] {
             let link = home.join(link);
             fs::create_dir_all(link.parent().unwrap()).unwrap();
@@ -677,6 +678,23 @@ mod tests {
             fs::remove_file(link).unwrap();
         }
         assert!(attempt(&cache, &[]).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_everything_when_a_link_could_be_hidden() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (_temp, path) = folder();
+        let cache = item(&path, CACHE, Clear::Contents);
+        let hidden = path.ancestors().nth(2).unwrap().join(".t3/worktrees");
+        fs::create_dir_all(&hidden).unwrap();
+        symlink(path.join("inner"), hidden.join("demo")).unwrap();
+        // The link works, but only for programs that know its name.
+        fs::set_permissions(&hidden, fs::Permissions::from_mode(0o311)).unwrap();
+        let reason = refusal(&cache, &[]);
+        fs::set_permissions(&hidden, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(reason.contains("cannot look"), "{reason}");
+        assert!(path.join("inner/file").exists());
     }
 
     #[test]
