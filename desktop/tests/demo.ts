@@ -64,6 +64,17 @@ export const wins: Win[] = [
     effect: "Those archived conversations can no longer be opened.",
   }),
 ];
+/** On another drive than the rest. */
+export const archived = win(
+  "/Volumes/Archive/scratch/target",
+  "Code projects",
+  "Rust build output",
+  84,
+  {
+    kind: "build",
+    mount: "/Volumes/Archive",
+  },
+);
 const kept = (path: string, owner: string, title: string, gigabytes: number, extra: Partial<Win>) =>
   win(path, owner, title, gigabytes, { safety: "keep", clear: false, effect: null, ...extra });
 const items = [
@@ -137,9 +148,9 @@ const overview: Overview = {
       free: 1210 * GB,
       free_percent: 60.5,
       watched: true,
-      scanned_at: null,
+      scanned_at: report.scanned_at,
       days_left: null,
-      ready: 0,
+      ready: 84 * GB,
       trash: 0,
     },
   ],
@@ -228,7 +239,7 @@ export async function useDemo(page: Page, label = "main", answers: Record<string
   const all = {
     overview,
     report,
-    wins,
+    wins: [...wins, archived],
     trash,
     changes,
     preferences,

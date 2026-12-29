@@ -24,6 +24,12 @@ pub struct Status<'a> {
     pub days_until_10_percent: Option<u32>,
 }
 #[derive(Serialize)]
+pub struct Win<'a> {
+    pub mount: &'a str,
+    #[serde(flatten)]
+    pub item: &'a Item,
+}
+#[derive(Serialize)]
 pub struct Trash<'a> {
     pub mount: &'a str,
     pub items: Vec<Trashed>,
@@ -179,13 +185,13 @@ pub fn changes(changes: &Changes) {
     }
 }
 
-pub fn wins(items: &[&Item]) {
+pub fn wins(drive: &str, items: &[&Item]) {
     let total: u64 = items
         .iter()
         .filter(|item| item.suggested)
         .map(|item| item.freeable)
         .sum();
-    println!("{} is safe to clear now.", human(total));
+    println!("{drive}: {} is safe to clear now.", human(total));
     // One line per kind of item, because there can be hundreds of build folders.
     let mut groups: Vec<(&Item, bool, Vec<&Item>)> = Vec::new();
     for item in items {

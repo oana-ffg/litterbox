@@ -1,7 +1,7 @@
 <script lang="ts">
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import ItemDetails from "../components/ItemDetails.svelte";
-  import { api, type DriveTrash, type Win } from "../lib/api";
+  import { api, type Drive, type DriveTrash, type Win } from "../lib/api";
   import { cleaning, clear, putBack } from "../lib/cleaning.svelte";
   import { age, count, size } from "../lib/format";
   import {
@@ -17,9 +17,12 @@
   import { attempt, session } from "../lib/session.svelte";
 
   let {
+    drive,
     preselect,
     browse,
   }: {
+    /** Only this drive is shown and cleared. Ticks on the others wait. */
+    drive: Drive;
     /** Paths an agent asked to tick, instead of the usual suggestions. */
     preselect: string[] | null;
     browse: (path: string) => void;
@@ -93,15 +96,23 @@
       what: "Clearing these is possible, but a project you are working on would have to rebuild them.",
     },
   ];
-  const groups = $derived(groupWins(wins ?? []));
-  const trashGroups = $derived((trash ?? []).flatMap((drive) => groupTrash(drive)));
-  const picked = $derived((wins ?? []).filter((win) => chosen.has(tickOf(win))));
+  const own = $derived((wins ?? []).filter((win) => win.mount === drive.mount));
+  const groups = $derived(groupWins(own));
+  const ownTrash = $derived(trash?.find(({ mount }) => mount === drive.mount));
+  const trashGroups = $derived(ownTrash ? groupTrash(ownTrash) : []);
+  const picked = $derived(own.filter((win) => chosen.has(tickOf(win))));
   const totals = $derived(selectionTotals(picked));
   const pickedTrash = $derived(
-    (trash ?? []).flatMap((drive) =>
-      drive.items
-        .filter((item) => chosenTrash.has(item.identity))
-        .map((item) => ({ ...item, mount: drive.mount })),
+    (ownTrash?.items ?? [])
+      .filter((item) => chosenTrash.has(item.identity))
+      .map((item) => ({ ...item, mount: drive.mount })),
+  );
+  /** Other drives with things an agent picked, so nobody misses them. */
+  const elsewhere = $derived(
+    (session.overview?.drives ?? []).filter(
+      ({ mount }) =>
+        mount !== drive.mount &&
+        wins?.some((win) => win.mount === mount && !win.blocked && preselect?.includes(win.path)),
     ),
   );
   const total = (items: { size: number }[]) => items.reduce((sum, item) => sum + item.size, 0);
@@ -161,7 +172,7 @@
   />
 {/snippet}
 
-<h1>Clean up</h1>
+<h1>Clean up {drive.name}</h1>
 <p class="soft">
   Everything you clear moves to the Trash first, so you can put it back. Emptying the Trash frees
   the space.
@@ -210,22 +221,32 @@
         {#each unknown as path (path)}<li class="path">{path}</li>{/each}
       </ul>
     {/if}
+    {#each elsewhere as other (other.mount)}
+      <span>It also picked things on {other.name}. Choose that drive on the left to see them.</span>
+    {/each}
   </div>
 {/if}
 
 {#if wins === null}
   <div class="card empty">Checking what is in use…</div>
 {:else}
+  {#if groups.length === 0}
+    <div class="card empty">
+      {drive.scanned_at === null
+        ? "This drive was not scanned yet. You can do that on its Overview page."
+        : "Nothing to clear on this drive."}
+    </div>
+  {/if}
   {#each SECTIONS as section (section.id)}
-    {const own = $derived(groups.filter((group) => group.section === section.id))}
-    {#if own.length}
+    {const members = $derived(groups.filter((group) => group.section === section.id))}
+    {#if members.length}
       <section class="card">
         <div class="head">
           <h2>{section.title}</h2>
           <p class="soft">{section.what}</p>
         </div>
         <ul>
-          {#each own as group (group.key)}
+          {#each members as group (group.key)}
             {const single = $derived(group.items.length === 1 ? group.items[0] : null)}
             <li>
               <div class="row">
@@ -294,76 +315,69 @@
     </div>
     {#if trash === null}
       <p class="soft wait">Adding up the Trash…</p>
+    {:else if ownTrash?.error}
+      <p class="wait">{ownTrash.error}</p>
+    {:else if trashGroups.length === 0}
+      <p class="soft wait">Nothing in it.</p>
     {:else}
-      {#each trash as drive (drive.mount)}
-        {const own = $derived(trashGroups.filter((group) => group.mount === drive.mount))}
-        {#if drive.error}
-          <p class="wait">{drive.name}: {drive.error}</p>
-        {:else if own.length}
-          <h3>{drive.name}</h3>
-          <ul>
-            {#each own as group (group.key)}
-              <li>
-                <div class="row">
-                  {@render box(
-                    chosenTrash,
-                    group.items.map((item) => item.identity),
-                    `Trash on ${drive.name}: ${group.label}`,
-                  )}
-                  <button
-                    class="plain grow"
-                    aria-expanded={open.has(group.key)}
-                    onclick={() => toggle(open, group.key)}
-                  >
-                    <span class="title">
-                      {group.label}
-                      <span class="soft">· {count(group.items.length, "item")}</span>
+      <ul>
+        {#each trashGroups as group (group.key)}
+          <li>
+            <div class="row">
+              {@render box(
+                chosenTrash,
+                group.items.map((item) => item.identity),
+                `Trash on ${drive.name}: ${group.label}`,
+              )}
+              <button
+                class="plain grow"
+                aria-expanded={open.has(group.key)}
+                onclick={() => toggle(open, group.key)}
+              >
+                <span class="title">
+                  {group.label}
+                  <span class="soft">· {count(group.items.length, "item")}</span>
+                </span>
+              </button>
+              <span class="number">{size(trashSum(group))}</span>
+            </div>
+            {#if open.has(group.key)}
+              <ul class="inside">
+                {const shown = $derived(listed.get(group.key) ?? PAGE)}
+                {#each [...group.items]
+                  .sort((a, b) => b.size - a.size)
+                  .slice(0, shown) as item (item.path)}
+                  <li class="row small">
+                    {@render box(chosenTrash, [item.identity], item.name)}
+                    <span class="grow">
+                      <span>{item.name}</span>
+                      {#if item.original}<span class="path">{item.original}</span>{/if}
                     </span>
-                  </button>
-                  <span class="number">{size(trashSum(group))}</span>
-                </div>
-                {#if open.has(group.key)}
-                  <ul class="inside">
-                    {const shown = $derived(listed.get(group.key) ?? PAGE)}
-                    {#each [...group.items]
-                      .sort((a, b) => b.size - a.size)
-                      .slice(0, shown) as item (item.path)}
-                      <li class="row small">
-                        {@render box(chosenTrash, [item.identity], item.name)}
-                        <span class="grow">
-                          <span>{item.name}</span>
-                          {#if item.original}<span class="path">{item.original}</span>{/if}
-                        </span>
-                        {#if item.original}
-                          <button
-                            class="link"
-                            disabled={busy}
-                            aria-label={`Put back ${item.name}`}
-                            onclick={() => putBack([{ ...item, mount: drive.mount }])}
-                          >
-                            Put back
-                          </button>
-                        {/if}
-                        <span class="number">{size(item.size)}</span>
-                      </li>
-                    {/each}
-                    {#if group.items.length > shown}
-                      <li>
-                        <button class="link" onclick={() => listed.set(group.key, shown + PAGE)}>
-                          Show more ({count(group.items.length - shown, "smaller item")})
-                        </button>
-                      </li>
+                    {#if item.original}
+                      <button
+                        class="link"
+                        disabled={busy}
+                        aria-label={`Put back ${item.name}`}
+                        onclick={() => putBack([{ ...item, mount: drive.mount }])}
+                      >
+                        Put back
+                      </button>
                     {/if}
-                  </ul>
+                    <span class="number">{size(item.size)}</span>
+                  </li>
+                {/each}
+                {#if group.items.length > shown}
+                  <li>
+                    <button class="link" onclick={() => listed.set(group.key, shown + PAGE)}>
+                      Show more ({count(group.items.length - shown, "smaller item")})
+                    </button>
+                  </li>
                 {/if}
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      {/each}
-      {#if trashGroups.length === 0 && trash.every((drive) => !drive.error)}
-        <p class="soft wait">Nothing in it.</p>
-      {/if}
+              </ul>
+            {/if}
+          </li>
+        {/each}
+      </ul>
     {/if}
   </section>
 
@@ -386,7 +400,7 @@
     {#if session.scan}<span class="soft">Available when the scan is done</span>{/if}
     <button
       class="primary"
-      disabled={busy || (chosen.size === 0 && chosenTrash.size === 0)}
+      disabled={busy || (picked.length === 0 && pickedTrash.length === 0)}
       onclick={() => ask(picked, pickedTrash)}
     >
       Clear…
@@ -419,12 +433,6 @@
 <style>
   .head {
     padding: 14px 16px 8px;
-  }
-  h3 {
-    padding: 8px 16px 2px;
-    font-size: 12px;
-    color: var(--soft);
-    font-weight: 600;
   }
   .row {
     display: flex;

@@ -15,17 +15,23 @@
 
   type Page = "overview" | "clean" | "changes" | "settings" | "browse";
   let page = $state<Page>("overview");
-  let mount = $state<string | null>(null);
+  /** Any path on the drive that is shown. */
+  let place = $state("");
   let folder = $state("");
   let preselect = $state<string[] | null>(null);
 
   const drives = $derived(session.overview?.drives ?? []);
+  const mount = $derived(
+    mountOf(
+      place,
+      drives.map((drive) => drive.mount),
+    ),
+  );
+  /** The startup drive comes first. */
   const drive = $derived(drives.find((drive) => drive.mount === mount) ?? drives[0]);
-  const ready = $derived(drives.reduce((total, drive) => total + drive.ready, 0));
 
   function browse(path: string) {
-    const mounts = drives.map((drive) => drive.mount);
-    mount = mountOf(path, mounts) ?? mount;
+    place = path;
     folder = path;
     page = "browse";
   }
@@ -37,6 +43,7 @@
     const request = await attempt(api.takeRequest);
     if (request?.select.length) {
       preselect = request.select;
+      place = request.select[0];
       page = "clean";
     } else if (request?.browse) {
       browse(request.browse);
@@ -72,7 +79,9 @@
           onclick={() => show(entry.id)}
         >
           {entry.label}
-          {#if entry.id === "clean" && ready > 0}<span class="soft number">{size(ready)}</span>{/if}
+          {#if entry.id === "clean" && drive?.ready}
+            <span class="soft number">{size(drive.ready)}</span>
+          {/if}
         </button>
       {/each}
     </nav>
@@ -80,13 +89,10 @@
       <h2>Drives</h2>
       {#each drives as entry (entry.mount)}
         <button
-          class={[
-            "plain drive",
-            { current: drive?.mount === entry.mount && page !== "clean" && page !== "settings" },
-          ]}
+          class={["plain drive", { current: drive?.mount === entry.mount && page !== "settings" }]}
           onclick={() => {
-            mount = entry.mount;
-            if (page !== "changes") show("overview");
+            place = entry.mount;
+            if (page !== "changes" && page !== "clean") show("overview");
           }}
         >
           <span class="label">
@@ -128,10 +134,10 @@
     {/if}
     {#if page === "settings"}
       <Settings />
-    {:else if page === "clean"}
-      <CleanUp {preselect} {browse} />
     {:else if drive}
-      {#if page === "overview"}
+      {#if page === "clean"}
+        <CleanUp {drive} {preselect} {browse} />
+      {:else if page === "overview"}
         <Overview {drive} {browse} cleanUp={() => show("clean")} />
       {:else if page === "changes"}
         <Changes {drive} {browse} />
