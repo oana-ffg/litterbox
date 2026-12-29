@@ -292,16 +292,18 @@ fn ensure_same(item: &Item, volume: &Volume) -> Result<()> {
     Ok(())
 }
 
+/// The same text for every way to write a path.
+fn plain(path: &Path) -> String {
+    path.to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .trim_end_matches(['/', '\\'])
+        .to_lowercase()
+}
+
 /// Refuses links, and folders that are reached through one. A link can lead to anything.
 pub(crate) fn ensure_plain(path: &Path) -> Result<()> {
     let kind = fs::symlink_metadata(path).context("It is already gone")?;
     ensure!(kind.is_dir(), CHANGED);
-    let plain = |path: &Path| {
-        path.to_string_lossy()
-            .trim_start_matches(r"\\?\")
-            .trim_end_matches(['/', '\\'])
-            .to_lowercase()
-    };
     ensure!(plain(&fs::canonicalize(path)?) == plain(path), CHANGED);
     Ok(())
 }
@@ -336,8 +338,16 @@ pub(crate) fn inspect(path: &Path) -> Result<Tree> {
 
 /// Checks that a folder still is what the scan said it is, and that nothing in it must stay.
 fn recognise(item: &Item, tree: &Tree, knowledge: &Knowledge) -> Result<()> {
-    // Links are part of the catalog, and may have been made since the scan.
     let catalog = Catalog::load(&knowledge.places)?;
+    let own = plain(Path::new(&item.path));
+    for moved in catalog.moved(&knowledge.places)? {
+        let place = plain(&moved);
+        ensure!(
+            place != own && !is_inside(&place, &own),
+            "LitterBox leaves it alone, because {} was moved here from its usual place",
+            moved.display()
+        );
+    }
     let rule = catalog
         .rule(&item.rule)
         .context("LitterBox does not know how to clear this")?;
@@ -374,7 +384,8 @@ fn must_stay(
     let work = if rule.by_contents() {
         markers::PROJECT
     } else {
-        markers::GIT
+        // Bare repositories in there are the owner's own copies of what it downloaded.
+        markers::REPOSITORY
     };
     let mut walk = catalog.walk(tree, places, &familiar(&tree.root));
     (0..tree.dirs.len() as u32).find_map(|dir| {
@@ -383,25 +394,24 @@ fn must_stay(
         } else {
             walk.enter(dir)
         };
-        if known.as_ref().is_some_and(|known| known.relocated) {
-            return Some((dir, "belongs to something that was moved here"));
-        }
         let known = known.map(|known| &catalog.rules[known.rule]);
-        if dir == 0 {
-            let expected = (!rule.by_contents()).then_some(&rule.id);
-            return (known.map(|known| &known.id) != expected)
-                .then_some((dir, "is something else now"));
+        let expected = (!rule.by_contents()).then_some(&rule.id);
+        if dir == 0 && known.map(|known| &known.id) != expected {
+            return Some((dir, "is something else now"));
         }
         // What goes to the Trash can be put back.
         if item.clear == Some(Clear::Trash) {
             return None;
         }
-        let found = tree.dirs[dir as usize].markers & work;
-        if found & !markers::GIT != 0 || found != 0 && !is_placeholder(&tree.path(dir)) {
+        let found = tree.dirs[dir as usize].markers;
+        let bare = rule.by_contents() && found & markers::BARE_GIT == markers::BARE_GIT;
+        let found = found & work;
+        let work = found != 0 && (found != markers::GIT || !is_placeholder(&tree.path(dir)));
+        if bare || work {
             return Some((dir, "may hold somebody's work"));
         }
         known
-            .is_some_and(|known| known.safety != Safety::Safe)
+            .is_some_and(|known| dir != 0 && known.safety != Safety::Safe)
             .then_some((dir, "has to stay"))
     })
 }
@@ -593,7 +603,13 @@ mod tests {
         fs::create_dir_all(path.join("inner/copy/.git")).unwrap();
         assert!(refusal(&build, &[]).contains("somebody's work"));
         fs::remove_dir_all(path.join("inner/copy")).unwrap();
-        for project in ["cargo.toml", "Demo.vbproj", "pyproject.toml", "go.mod"] {
+        for project in [
+            "cargo.toml",
+            "Demo.vbproj",
+            "deno.jsonc",
+            "build.zig",
+            ".hg",
+        ] {
             let project = Path::new("inner").join(project);
             fs::write(path.join(&project), "").unwrap();
             assert!(refusal(&build, &[]).contains("somebody's work"));
@@ -624,10 +640,12 @@ mod tests {
     fn keeps_repositories_in_caches() {
         let (_temp, path) = folder();
         let cache = item(&path, CACHE, Clear::Contents);
-        let repository = path.join("inner/.GIT");
-        fs::create_dir(&repository).unwrap();
-        assert!(refusal(&cache, &[]).contains("somebody's work"));
-        fs::remove_dir(&repository).unwrap();
+        for repository in [".GIT", "inner/.GIT", "inner/.svn"] {
+            let repository = path.join(repository);
+            fs::create_dir(&repository).unwrap();
+            assert!(refusal(&cache, &[]).contains("somebody's work"));
+            fs::remove_dir(&repository).unwrap();
+        }
         // Like the one that uv makes.
         fs::write(path.join("inner/.git"), "").unwrap();
         assert!(attempt(&cache, &[]).unwrap().error.is_none());
@@ -639,15 +657,23 @@ mod tests {
         let (_temp, path) = folder();
         let cache = item(&path, CACHE, Clear::Contents);
         let home = path.ancestors().nth(2).unwrap();
-        fs::create_dir(home.join(".cargo")).unwrap();
         for (link, target) in [
             (".cargo/registry", path.join("inner")),
             (".codex", path.clone()),
+            (".t3/worktrees/demo", path.join("inner")),
+            (".t3/worktrees/demo/development", path.join("inner")),
+            (
+                "Library/Application Support/Editor",
+                path.join("inner/file"),
+            ),
         ] {
             let link = home.join(link);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
             std::os::unix::fs::symlink(target, &link).unwrap();
             let reason = refusal(&cache, &[]);
             assert!(reason.contains("was moved here"), "{reason}");
+            let trash = item(&path, CACHE, Clear::Trash);
+            assert!(refusal(&trash, &[]).contains("was moved here"));
             fs::remove_file(link).unwrap();
         }
         assert!(attempt(&cache, &[]).is_ok());

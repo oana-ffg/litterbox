@@ -409,7 +409,7 @@ pub async fn ask(app: AppHandle, path: String) -> Answer<Asked> {
         let cli = if command_file()?.exists() {
             "litterbox".into()
         } else {
-            format!("\"{}\"", scanner::cli()?.display())
+            investigate::bundled(&scanner::cli()?)
         };
         let drive = volumes::list()?
             .into_iter()

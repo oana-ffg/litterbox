@@ -5,6 +5,7 @@ use crate::{
     settings::{AskWith, Settings},
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use std::path::Path;
 
 const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -13,16 +14,31 @@ const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'~');
 const COMPUTER: &str = if cfg!(windows) { "Windows PC" } else { "Mac" };
 
-/// A path as one word for a shell, whatever characters are in it. Names come from other programs,
-/// so one that could end the word or the command around it is left for the agent to fill in.
-fn quote(path: &str) -> String {
+/// A path as one word for a shell, or `None` when it could end that word or the command around it.
+/// Names come from other programs, so any character can be in them.
+fn word(path: &str) -> Option<String> {
     // PowerShell also ends a word at curly quotes.
     let curly = |letter: char| cfg!(windows) && ('\u{2018}'..='\u{201b}').contains(&letter);
     if path.contains(|letter: char| letter.is_control() || letter == '`' || curly(letter)) {
-        return "<path>".into();
+        return None;
     }
     let escaped = if cfg!(windows) { "''" } else { r"'\''" };
-    format!("'{}'", path.replace('\'', escaped))
+    Some(format!("'{}'", path.replace('\'', escaped)))
+}
+
+/// A path for an example command. The agent fills in one that cannot be written safely.
+fn quote(path: &str) -> String {
+    word(path).unwrap_or_else(|| "<path>".into())
+}
+
+/// How agents run LitterBox when its command is not installed.
+pub fn bundled(cli: &Path) -> String {
+    match word(&cli.to_string_lossy()) {
+        // PowerShell runs a quoted path only after this.
+        Some(cli) if cfg!(windows) => format!("& {cli}"),
+        Some(cli) => cli,
+        None => "litterbox".into(),
+    }
 }
 
 /// A name for a sentence. It could try to look like the end of the sentence and a new instruction.
@@ -97,6 +113,7 @@ mod tests {
     fn names_cannot_end_the_command() {
         assert_eq!(quote("/a`\nrm"), "<path>");
         assert_eq!(quote("/a\u{2019}; b") == "<path>", cfg!(windows));
+        assert_eq!(bundled(Path::new("/`rm`/litterbox")), "litterbox");
     }
 
     #[cfg(unix)]

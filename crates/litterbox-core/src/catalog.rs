@@ -2,10 +2,15 @@
 use crate::{
     places::Places,
     scan::{Dir, Tree, markers},
+    volumes,
 };
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -73,6 +78,19 @@ pub struct Rule {
     #[serde(default)]
     pub running: Vec<String>,
     pub quiet_days: Option<u32>,
+}
+
+impl Rule {
+    /// The path or pattern on this computer, or `None` when it does not apply here.
+    fn place(&self, places: &Places) -> Option<String> {
+        let other_system = match self.os {
+            Some(System::Mac) => places.windows,
+            Some(System::Windows) => !places.windows,
+            None => false,
+        };
+        let path = self.path.as_deref().filter(|_| !other_system)?;
+        expand(path, places)
+    }
 }
 
 /// Part of a folder-name pattern.
@@ -225,15 +243,7 @@ impl Catalog {
                     name: parse_name(folder),
                 });
             }
-            let other_system = match rule.os {
-                Some(System::Mac) => places.windows,
-                Some(System::Windows) => !places.windows,
-                None => false,
-            };
-            let Some(path) = rule.path.as_deref().filter(|_| !other_system) else {
-                continue;
-            };
-            let Some(path) = expand(path, places) else {
+            let Some(path) = rule.place(places) else {
                 continue;
             };
             let moved = relocated(&path).map(|path| (path, true));
@@ -262,6 +272,46 @@ impl Catalog {
             }
         }
         Ok(catalog)
+    }
+
+    /// Where links lead that replace something known, or a folder on the way to it. It was moved
+    /// there, so it does not belong to whatever it is in now.
+    pub(crate) fn moved(&self, places: &Places) -> Result<Vec<PathBuf>> {
+        let private = places.private();
+        let mut moved = Vec::new();
+        for rule in &self.rules {
+            let Some(path) = rule.place(places) else {
+                continue;
+            };
+            let mut names = places.split(&path);
+            let mut found: Vec<PathBuf> = if !places.windows {
+                vec!["/".into()]
+            } else if rule.os.is_some() {
+                // These are on any drive.
+                let drives = volumes::list()?.into_iter();
+                drives.map(|drive| drive.mount.into()).collect()
+            } else {
+                let drive = names.next().map(|drive| format!("{drive}\\").into());
+                drive.into_iter().collect()
+            };
+            for name in names {
+                let name = parse_name(name);
+                let mut next = Vec::new();
+                for folder in &found {
+                    // macOS would ask for permission to look in these.
+                    if !private.contains(folder) || matches!(&name[..], [Part::Text(_)]) {
+                        next.extend(entries(folder, &name)?);
+                    }
+                }
+                for path in &next {
+                    if fs::symlink_metadata(path)?.is_symlink() {
+                        moved.extend(reachable(fs::canonicalize(path), path)?);
+                    }
+                }
+                found = next;
+            }
+        }
+        Ok(moved)
     }
 
     /// The name people know an app by.
@@ -483,6 +533,39 @@ fn expand(path: &str, places: &Places) -> Option<String> {
         ));
     }
     Some(path.into())
+}
+
+/// What a folder has under a name or a pattern for names.
+fn entries(folder: &Path, name: &Name) -> Result<Vec<PathBuf>> {
+    if let [Part::Text(name)] = &name[..] {
+        let path = folder.join(name);
+        let exists = reachable(fs::symlink_metadata(&path), &path)?.is_some();
+        return Ok(exists.then_some(path).into_iter().collect());
+    }
+    let mut found = Vec::new();
+    for entry in reachable(fs::read_dir(folder), folder)?
+        .into_iter()
+        .flatten()
+    {
+        let entry = entry?;
+        if matches(name, &entry.file_name().to_string_lossy(), &mut Vec::new()) {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
+}
+
+/// `None` for what does not exist or cannot be opened. That is never in a folder that is about to
+/// be cleared, because LitterBox saw all of that one.
+fn reachable<T>(result: io::Result<T>, path: &Path) -> Result<Option<T>> {
+    use io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
+    match result {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if [NotADirectory, NotFound, PermissionDenied].contains(&error.kind()) => {
+            Ok(None)
+        }
+        Err(error) => Err(error).with_context(|| path.display().to_string()),
+    }
 }
 
 /// Where a known folder really is when it was moved elsewhere and replaced by a symlink.

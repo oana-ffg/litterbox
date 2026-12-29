@@ -135,10 +135,20 @@ pub mod markers {
     pub const DOTNET_ASSETS: u16 = 1 << 9;
     /// Files that other kinds of projects start with.
     pub const OTHER_PROJECT: u16 = 1 << 10;
+    /// Repositories of other version control programs than Git.
+    pub const OTHER_REPOSITORY: u16 = 1 << 11;
+    /// All three together are a Git repository without a working copy.
+    pub const BARE_GIT: u16 = 0b111 << 12;
+    const BARE_GIT_PARTS: [(&str, bool, u16); 3] = [
+        ("HEAD", false, 1 << 12),
+        ("objects", true, 1 << 13),
+        ("refs", true, 1 << 14),
+    ];
+    pub const REPOSITORY: u16 = GIT | OTHER_REPOSITORY;
     /// Someone's work, never just build output.
-    pub const PROJECT: u16 = GIT | CARGO | NODE | DOTNET | SWIFT | OTHER_PROJECT;
+    pub const PROJECT: u16 = REPOSITORY | CARGO | NODE | DOTNET | SWIFT | OTHER_PROJECT;
 
-    const PROJECT_FILES: [&str; 14] = [
+    const PROJECT_FILES: [&str; 16] = [
         "pyproject.toml",
         "setup.py",
         "CMakeLists.txt",
@@ -151,6 +161,8 @@ pub mod markers {
         "pubspec.yaml",
         "mix.exs",
         "deno.json",
+        "deno.jsonc",
+        "build.zig",
         "meson.build",
         "stack.yaml",
     ];
@@ -167,6 +179,14 @@ pub mod markers {
         }
         if ends(&PROJECT_ENDINGS) {
             return OTHER_PROJECT;
+        }
+        if [".hg", ".svn", ".jj"].into_iter().any(is) {
+            return OTHER_REPOSITORY;
+        }
+        for (part, folder, marker) in BARE_GIT_PARTS {
+            if folder == directory && is(part) {
+                return marker;
+            }
         }
         if directory {
             return 0;

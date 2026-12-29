@@ -505,8 +505,25 @@ fn parse_details(bytes: &[u8]) -> Option<Details> {
         size: number(8)?.try_into().ok()?,
         time: number(16)?,
     };
-    let complete = details.original.starts_with(r"\\") || details.original.get(1..3) == Some(":\\");
-    (complete && details.seconds() > 0).then_some(details)
+    (is_item_path(&details.original) && details.seconds() > 0).then_some(details)
+}
+
+/// Whether a Windows path names something on a drive or a share, and not the drive itself.
+#[cfg(any(windows, test))]
+fn is_item_path(path: &str) -> bool {
+    let (names, least) = match path.strip_prefix(r"\\") {
+        // The computer and the share come first.
+        Some(names) => (names, 3),
+        None => match path.split_once(r":\") {
+            Some((drive, names))
+                if drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic() =>
+            {
+                (names, 1)
+            }
+            _ => return false,
+        },
+    };
+    names.split('\\').count() >= least && names.split('\\').all(|name| !name.is_empty())
 }
 
 /// What [`parse_details`] reads, in the layout of Windows 10 and later.
@@ -657,5 +674,17 @@ mod tests {
         ] {
             assert_eq!(parse_details(&damaged), None);
         }
+        for path in [
+            r"1:\bad",
+            r"\\",
+            r"\\server",
+            r"\\server\share",
+            r"C:\",
+            r"C:\a\",
+            "ø:\\a",
+        ] {
+            assert!(!is_item_path(path), "{path}");
+        }
+        assert!(is_item_path(r"C:\a") && is_item_path(r"\\server\share\a"));
     }
 }
