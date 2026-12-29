@@ -19,3 +19,5 @@ Disk space app for macOS and Windows. Read `README.md` for what it does.
   Windows or in CI.
 - Test with folders you created. Never test cleaning on real data.
 - Tests that need a computer's data use the made-up one in `desktop/tests/demo.ts`.
+- The icons are drawn from `app.svg` and `tray.svg` in `desktop/src-tauri/icons`. macOS needs the
+  margin around `app.svg`; `icon.ico` and `tray.png` are cropped to the tile.
