@@ -54,14 +54,16 @@ impl Store {
     }
 
     pub fn busy(&self) -> Result<Busy> {
+        self.try_busy()?
+            .context("LitterBox is already scanning or cleaning. Try again when it is done.")
+    }
+
+    /// `None` when something else is scanning or cleaning.
+    pub fn try_busy(&self) -> Result<Option<Busy>> {
         let file = File::create(self.path("busy.lock")).context("Cannot create the lock file")?;
         match file.try_lock() {
-            Ok(()) => Ok(Busy(file)),
-            Err(TryLockError::WouldBlock) => {
-                anyhow::bail!(
-                    "LitterBox is already scanning or cleaning. Try again when it is done."
-                )
-            }
+            Ok(()) => Ok(Some(Busy(file))),
+            Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => Err(error).context("Cannot lock LitterBox's data"),
         }
     }

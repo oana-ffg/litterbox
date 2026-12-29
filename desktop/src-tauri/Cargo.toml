@@ -12,14 +12,21 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 anyhow.workspace = true
 litterbox-core = { path = "../../crates/litterbox-core" }
+regex-lite = "0.1"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls", "system-proxy"] }
+semver = "1"
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 block2 = "0.6"
 objc2 = "0.6"
 objc2-core-services = { version = "0.3", default-features = false, features = ["std", "AE", "AEDataModel"] }

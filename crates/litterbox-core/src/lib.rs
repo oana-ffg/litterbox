@@ -15,6 +15,7 @@ pub mod settings;
 pub mod snapshot;
 pub mod store;
 pub mod trash;
+pub mod update;
 pub mod volumes;
 
 /// Seconds since 1970.
@@ -22,6 +23,12 @@ pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+/// Name and version of the operating system, and the kind of processor.
+pub fn system() -> String {
+    let name = sysinfo::System::long_os_version().unwrap_or_else(|_| std::env::consts::OS.into());
+    format!("{} ({})", name.trim(), std::env::consts::ARCH)
 }
 
 pub const DAY: i64 = 86_400;

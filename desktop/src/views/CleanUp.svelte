@@ -503,17 +503,6 @@
   .total {
     font-size: 17px;
   }
-  dialog {
-    width: 440px;
-    padding: 20px;
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    background: var(--surface);
-    color: var(--text);
-  }
-  dialog::backdrop {
-    background: rgb(0 0 0 / 35%);
-  }
   .plan {
     display: grid;
     gap: 10px;

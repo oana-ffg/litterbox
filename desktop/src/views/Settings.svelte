@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, type Drive, type Preferences, type Settings } from "../lib/api";
+  import { age } from "../lib/format";
   import { attempt, session } from "../lib/session.svelte";
 
   let preferences = $state<Preferences | null>(null);
@@ -20,6 +21,14 @@
   const levels = $derived([...(preferences?.warn_at ?? [])].sort((a, b) => b - a));
   const setLevel = (index: number, value: number) =>
     save(() => ({ warn_at: levels.map((level, at) => (at === index ? value : level)) }));
+  const app = $derived(session.overview?.app);
+  /** What the app is doing about a new version. */
+  let updating = $state<"checking" | "installing" | null>(null);
+  async function update() {
+    updating = app?.update ? "installing" : "checking";
+    await attempt(app?.update ? api.installUpdate : api.checkForUpdate);
+    updating = null;
+  }
   const AGENTS = [
     { id: "copy", label: "Copy the question", what: "Paste it into any agent." },
     { id: "t3", label: "T3 Code", what: "Opens a new chat with the question filled in." },
@@ -158,6 +167,42 @@
         }}
       />
     </label>
+    <label class="line">
+      <span>
+        Update automatically
+        <span class="soft">Installs new versions while LitterBox is closed and idle.</span>
+      </span>
+      <input
+        type="checkbox"
+        checked={preferences.update_automatically}
+        onchange={(event) => save({ update_automatically: event.currentTarget.checked })}
+      />
+    </label>
+    {#if app}
+      <div class="line">
+        <span>
+          LitterBox {app.version}
+          <span class="soft">
+            {#if app.update}
+              {app.update} is available
+            {:else if app.checked?.error}
+              {app.checked.error}
+            {:else if app.checked}
+              is the newest version, checked {age(app.checked.at)}
+            {/if}
+          </span>
+        </span>
+        <button disabled={updating !== null} onclick={update}>
+          {#if updating === "installing"}
+            Installing…
+          {:else if updating === "checking"}
+            Checking…
+          {:else}
+            {app.update ? "Update and restart" : "Check for updates"}
+          {/if}
+        </button>
+      </div>
+    {/if}
   </section>
 {/if}
 

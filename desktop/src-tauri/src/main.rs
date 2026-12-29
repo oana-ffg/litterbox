@@ -4,9 +4,11 @@ mod commands;
 mod login;
 mod monitor;
 mod notify;
+mod reports;
 mod scanner;
 mod state;
 mod tray;
+mod updates;
 mod windows;
 
 use litterbox_core::store::Store;
@@ -26,6 +28,7 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init());
     #[cfg(windows)]
     let builder = builder.plugin(
@@ -42,6 +45,7 @@ fn main() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory)?;
             tray::create(app)?;
             monitor::start(app, woken);
+            updates::start(app);
             if !std::env::args().any(|argument| argument == BACKGROUND) && !started_by_login() {
                 windows::open_main(app)?;
             }
@@ -69,6 +73,12 @@ fn main() {
             commands::open_main,
             commands::resize_panel,
             commands::dismiss_problem,
+            commands::check_for_update,
+            commands::install_update,
+            commands::report_details,
+            commands::send_report,
+            commands::copy_text,
+            commands::open_issues,
         ])
         .build(tauri::generate_context!())
         .expect("LitterBox could not start")

@@ -3,6 +3,19 @@
 Shows what fills your drives, explains what each thing is, and clears what is safe to clear. For
 macOS and Windows, from the menu bar or the system tray.
 
+![LitterBox showing what fills a drive](docs/overview.png)
+
+**[Download the newest version](https://github.com/oana-ffg/litterbox/releases/latest)**
+
+- **macOS 13 or newer:** open the `macos.zip` and move LitterBox to Applications. It is signed and
+  notarized, and runs on Apple and Intel processors.
+- **Windows 10 or newer:** run the `windows-setup.exe`. It is not signed with a Windows certificate, so
+  Windows may warn you. Choose **More info**, then **Run anyway**.
+
+LitterBox then keeps itself up to date. You can turn that off in its settings.
+
+## What it does
+
 - **Explains, not just measures.** A catalog of about 130 known folders says what made each one,
   whether it can go, and what happens if it does. Folders it does not know can be handed to an AI
   agent with one click, and the agent's answer is saved for next time.
@@ -34,8 +47,20 @@ on in the settings, and then only moves items to the Trash that are safe and not
 
 ## Privacy
 
-LitterBox has no network access of its own. Scans and notes stay in
-`~/Library/Application Support/LitterBox` or `%APPDATA%\LitterBox`.
+What LitterBox learns about your drives stays on your computer, in
+`~/Library/Application Support/LitterBox` or `%APPDATA%\LitterBox`. There is no tracking. It uses the
+network for two things:
+
+- **Updates.** Once a day it asks GitHub for the newest release, and installs it while the app is closed
+  and idle. It only accepts updates signed with LitterBox's own key. "Update automatically" in the
+  settings turns this off.
+- **Reports, only when you send one.** "Report a problem" shows everything it is about to send: what you
+  wrote, your email if you gave one, and the versions of LitterBox and your system. Diagnostics are off
+  until you tick them. They hold sizes, settings and recent problems, without folders or names. The
+  report goes to the developer by email.
+
+"Ask an agent" copies a question or opens your own agent app with it. What happens to it there is up to
+that app.
 
 ## Development
 
@@ -44,10 +69,14 @@ cargo test -p litterbox-core -p litterbox      # scanner, catalog, cleaning
 cd desktop && npm ci && npm run prepare:cli    # the app bundles the command line program
 npm test && npm run test:ui                    # interface, against a made-up computer
 npm run tauri -- build                         # installers
-python3 scripts/release-macos.py               # signed and notarized (run from the repository root)
+cargo test -p litterbox-desktop                # updates and reports, after a build
 ```
 
 Set `LITTERBOX_DATA` to a folder to keep experiments away from your own scans.
+
+To release, raise the version in `Cargo.toml`, `desktop/package.json` and
+`desktop/src-tauri/tauri.conf.json`, merge that, wait for CI on `main`, and run `scripts/release.py`. It
+explains its steps with `--help`.
 
 To teach LitterBox about another folder, add a rule to
 [`catalog.toml`](crates/litterbox-core/src/catalog.toml).

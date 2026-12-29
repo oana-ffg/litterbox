@@ -37,6 +37,15 @@ pub fn open_main(app: &AppHandle) -> Result<()> {
     deliver_request(app)
 }
 
+/// Nobody is looking at the app.
+pub fn closed(app: &AppHandle) -> Result<bool> {
+    let panel = match app.get_webview_window(PANEL) {
+        Some(panel) => panel.is_visible()?,
+        None => false,
+    };
+    Ok(!panel && app.get_webview_window(MAIN).is_none())
+}
+
 /// Passes on what the command line asked to show.
 fn deliver_request(app: &AppHandle) -> Result<()> {
     if app.state::<App>().store.path(request::FILE).exists() {

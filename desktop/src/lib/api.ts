@@ -51,6 +51,25 @@ export interface Overview {
   scan: ScanStatus | null;
   problems: Record<string, string>;
   warn_at: number[];
+  app: AppStatus;
+}
+export interface AppStatus {
+  version: string;
+  /** A newer version that can be installed. */
+  update: string | null;
+  checked: { at: number; error: string | null } | null;
+}
+/** What a report says about the app and the computer. */
+export interface ReportDetails {
+  version: string;
+  system: string;
+  diagnostics: string;
+}
+export interface Problem {
+  id: string;
+  message: string;
+  reply_to: string;
+  diagnostics: string | null;
 }
 export interface Note {
   title: string;
@@ -180,6 +199,7 @@ export interface Settings {
   ask_with: "copy" | "t3" | "copilot";
   t3_repository: string;
   agents_may_clean: boolean;
+  update_automatically: boolean;
 }
 export interface Preferences extends Settings {
   start_at_login: boolean;
@@ -212,5 +232,12 @@ export const api = {
   takeRequest: () => invoke<OpenRequest | null>("take_request"),
   openMain: () => invoke<void>("open_main"),
   resizePanel: (height: number) => invoke<void>("resize_panel", { height }),
+  checkForUpdate: () => invoke<void>("check_for_update"),
+  /** Starts the app again when it worked. */
+  installUpdate: () => invoke<void>("install_update"),
+  reportDetails: () => invoke<ReportDetails>("report_details"),
+  sendReport: (report: Problem) => invoke<void>("send_report", { report }),
+  copyText: (text: string) => invoke<void>("copy_text", { text }),
+  openIssues: () => invoke<void>("open_issues"),
   dismissProblem: (area: string) => invoke<void>("dismiss_problem", { area }),
 };

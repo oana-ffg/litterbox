@@ -126,6 +126,7 @@ export const overview: Overview = {
   warn_at: [20, 10],
   scan: null,
   problems: {},
+  app: { version: "0.2.0", update: null, checked: { at: now - 2 * 3600, error: null } },
   drives: [
     {
       id: "startup",
@@ -214,6 +215,7 @@ const preferences: Preferences = {
   ask_with: "t3",
   t3_repository: "sam/notes",
   agents_may_clean: false,
+  update_automatically: true,
   start_at_login: true,
   command: "/Users/sam/.local/bin/litterbox",
 };
@@ -248,6 +250,11 @@ export async function useDemo(page: Page, label = "main", answers: Record<string
     explain: explanation,
     take_request: null,
     ask: "copied",
+    report_details: {
+      version: "0.2.0",
+      system: "macOS 27.2 (aarch64)",
+      diagnostics: "Warnings at: [20, 10]%\nDrive (Startup): 88 GB of 494 GB free\n",
+    },
     clear: [
       {
         path: wins[0].path,

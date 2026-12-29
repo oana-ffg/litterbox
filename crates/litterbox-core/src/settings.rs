@@ -35,6 +35,7 @@ pub struct Settings {
     pub t3_repository: String,
     /// Lets agents clear safe items from the command line without a click in the app.
     pub agents_may_clean: bool,
+    pub update_automatically: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -45,6 +46,7 @@ impl Default for Settings {
             ask_with: AskWith::Copy,
             t3_repository: String::new(),
             agents_may_clean: false,
+            update_automatically: true,
         }
     }
 }

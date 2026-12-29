@@ -11,6 +11,7 @@ import {
   plans,
   selectionTotals,
   usageParts,
+  newId,
 } from "./model";
 
 const win = (path: string, extra: Partial<Win> = {}): Win => ({
@@ -166,4 +167,9 @@ it("writes sizes the way each system does", () => {
   expect(size(1024 ** 3)).toBe("1.0 GB");
   useWindowsUnits(false);
   expect(age(0, 3 * 3600)).toBe("3 hours ago");
+});
+
+it("makes random numbers in the notation the report service asks for", () => {
+  expect(newId()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  expect(newId()).not.toBe(newId());
 });

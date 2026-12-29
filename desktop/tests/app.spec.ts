@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import type { Plan } from "../src/lib/api";
+import type { Plan, Problem } from "../src/lib/api";
 import { archived, calls, change, overview, trash, useDemo, wins } from "./demo";
 
 test("shows what uses the space and explains it", async ({ page }, info) => {
@@ -241,4 +241,49 @@ test("fits the panel to its contents", async ({ page }, info) => {
       height: await page.locator(".panel").evaluate((panel) => (panel as HTMLElement).offsetHeight),
     });
   await page.screenshot({ path: info.outputPath("panel.png") });
+});
+
+test("reports a problem, and sends only what it shows", async ({ page }, info) => {
+  await useDemo(page, "main", { send_report: { fails: "The report service is busy." } });
+  await page.getByRole("button", { name: "Report a problem" }).click();
+  const contents = page.getByRole("region", { name: "This is all that is sent" });
+  await expect(contents).toHaveText("LitterBox 0.2.0 on macOS 27.2 (aarch64)");
+  await expect(page.getByLabel("Add diagnostics")).not.toBeChecked();
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  await expect(send).toBeDisabled();
+  await page.getByLabel("What happened").fill("The numbers are wrong.");
+  await expect(contents).not.toContainText("Drive");
+  await send.click();
+  await expect(page.getByRole("alert")).toContainText("The report service is busy.");
+  await send.click();
+  await expect(send).toBeEnabled();
+  await page.getByLabel("Your email").fill("sam@example.com");
+  await page.getByLabel("Add diagnostics").check();
+  await expect(contents).toContainText("Drive (Startup): 88 GB of 494 GB free");
+  await expect(contents).toContainText("sam@example.com");
+  await page.screenshot({ path: info.outputPath("report.png") });
+  await change(page, { send_report: null });
+  await send.click();
+  await expect(page.getByText("Your report was sent")).toBeVisible();
+  const reports = (await calls(page, "send_report")) as { report: Problem }[];
+  const [first, again, last] = reports.map(({ report }) => report);
+  expect(first).toMatchObject({ reply_to: "", diagnostics: null });
+  expect(again).toEqual(first);
+  expect(last.id).not.toBe(first.id);
+  expect(last.diagnostics).toContain("Drive (Startup)");
+});
+
+test("offers a new version and says when it cannot look for one", async ({ page }) => {
+  await useDemo(page);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(page.getByText("is the newest version, checked 2 hours ago")).toBeVisible();
+  await page.getByRole("button", { name: "Check for updates" }).click();
+  expect(await calls(page, "check_for_update")).toHaveLength(1);
+  const app = { version: "0.2.0", update: null, checked: { at: 0, error: "Cannot reach GitHub" } };
+  await change(page, { overview: { ...overview, app } });
+  await expect(page.getByText("Cannot reach GitHub")).toBeVisible();
+  await change(page, { overview: { ...overview, app: { ...app, update: "0.3.0" } } });
+  await expect(page.getByRole("button", { name: "Settings Update ready" })).toBeVisible();
+  await page.getByRole("button", { name: "Update and restart" }).click();
+  expect(await calls(page, "install_update")).toHaveLength(1);
 });

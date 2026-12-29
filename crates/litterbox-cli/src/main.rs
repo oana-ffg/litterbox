@@ -19,6 +19,8 @@ use litterbox_core::{
     volumes::{self, Volume},
 };
 use serde::Serialize;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::{
     path::Path,
     process::{Command, ExitCode},
@@ -121,6 +123,16 @@ enum Commands {
         #[arg(long)]
         browse: Option<String>,
     },
+    /// Install a new version after the app quit. The app runs this itself
+    #[cfg(windows)]
+    #[command(hide = true)]
+    FinishUpdate {
+        folder: PathBuf,
+        setup: PathBuf,
+        /// Open the window afterwards
+        #[arg(long)]
+        window: bool,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -193,6 +205,17 @@ fn print_json(value: &impl Serialize) -> Result<()> {
 }
 
 fn run(cli: &Cli) -> Result<ExitCode> {
+    // Nothing about the drives may keep the app from starting again.
+    #[cfg(windows)]
+    if let Commands::FinishUpdate {
+        folder,
+        setup,
+        window,
+    } = &cli.command
+    {
+        litterbox_core::update::finish(&Store::open()?, folder, setup, *window)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let context = Session {
         store: Store::open()?,
         volumes: volumes::list()?,
@@ -366,6 +389,8 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             request::send(store, &OpenRequest { select, browse })?;
             open_app()?;
         }
+        #[cfg(windows)]
+        Commands::FinishUpdate { .. } => unreachable!("handled before looking at any drive"),
     }
     Ok(code)
 }

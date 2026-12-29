@@ -1,8 +1,8 @@
 //! What the windows can ask for.
 use crate::{
-    login, monitor, scanner,
+    login, monitor, reports, scanner,
     state::{self, App, Area, Explained, ScanStatus, lock},
-    windows,
+    updates, windows,
 };
 use anyhow::{Context, Result};
 use litterbox_core::{
@@ -58,6 +58,7 @@ pub struct Overview {
     scan: Option<ScanStatus>,
     problems: BTreeMap<Area, String>,
     warn_at: Vec<u8>,
+    app: updates::Status,
 }
 
 #[tauri::command]
@@ -97,6 +98,7 @@ pub async fn overview(app: AppHandle) -> Answer<Overview> {
             scan,
             problems: lock(&state.problems).clone(),
             warn_at: settings.warn_at,
+            app: updates::status(&app),
         })
     })
     .await
@@ -491,6 +493,41 @@ pub fn open_main(app: AppHandle) -> Answer<()> {
 #[tauri::command]
 pub fn resize_panel(app: AppHandle, height: f64) -> Answer<()> {
     windows::resize_panel(&app, height).map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+pub async fn check_for_update(app: AppHandle) -> Answer<()> {
+    work(move || updates::check(&app)).await
+}
+
+/// Installs the new version and starts it.
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> Answer<()> {
+    work(move || updates::install(&app, true)).await
+}
+
+#[tauri::command]
+pub async fn report_details(app: AppHandle) -> Answer<reports::Details> {
+    work(move || reports::details(&app)).await
+}
+
+#[tauri::command]
+pub async fn send_report(app: AppHandle, report: reports::Report) -> Answer<()> {
+    work(move || reports::send(&app, &report)).await
+}
+
+#[tauri::command]
+pub async fn copy_text(app: AppHandle, text: String) -> Answer<()> {
+    work(move || Ok(app.clipboard().write_text(text)?)).await
+}
+
+#[tauri::command]
+pub async fn open_issues() -> Answer<()> {
+    work(|| {
+        let page = concat!(env!("CARGO_PKG_REPOSITORY"), "/issues");
+        open::that_detached(page).context("Cannot open your browser")
+    })
+    .await
 }
 
 #[tauri::command]
