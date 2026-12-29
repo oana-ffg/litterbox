@@ -1,0 +1,263 @@
+// A made-up computer behind the app's own commands, for screenshots and interface tests.
+import type { Page } from "@playwright/test";
+import type { DriveTrash, Explanation, Overview, Preferences, Report, Win } from "../src/lib/api";
+
+const GB = 1e9;
+const now = Math.floor(Date.now() / 1000);
+const DAY = 86_400;
+
+const win = (
+  path: string,
+  owner: string,
+  group: string,
+  gigabytes: number,
+  extra: Partial<Win> = {},
+): Win => ({
+  path,
+  rule: group,
+  group,
+  owner,
+  title: group,
+  kind: "cache",
+  safety: "safe",
+  what: `${group} that ${owner} keeps to work faster.`,
+  effect: "It is downloaded or built again when needed.",
+  tip: null,
+  size: gigabytes * GB,
+  total: gigabytes * GB,
+  freeable: gigabytes * GB,
+  modified: now - 20 * DAY,
+  clear: "contents",
+  recent: false,
+  suggested: true,
+  note: null,
+  mount: "/",
+  blocked: null,
+  ...extra,
+});
+const target = (project: string, gigabytes: number, extra: Partial<Win> = {}) =>
+  win(`/Users/sam/code/${project}/target`, "Code projects", "Rust build output", gigabytes, {
+    kind: "build",
+    title: `Rust build output: ${project}`,
+    clear: "delete",
+    ...extra,
+  });
+
+export const wins: Win[] = [
+  target("orbit", 31.2),
+  target("lantern", 12.4),
+  target("tidepool", 4.8),
+  target("harbor", 18.3, { recent: true, suggested: false, modified: now - 3600 }),
+  win("/Users/sam/.npm/_cacache", "npm", "Download cache", 6.1),
+  win("/Users/sam/.cache/uv", "uv (Python)", "Package cache", 3.9, {
+    clear: ["uv", "cache", "clean"],
+  }),
+  win("/Users/sam/Library/Caches/Google/Chrome", "Google Chrome", "Browser cache", 2.1, {
+    blocked: "Close Google Chrome first",
+  }),
+  win("/Users/sam/.codex/archived_sessions", "Codex", "Archived conversations", 23.9, {
+    kind: "history",
+    safety: "check",
+    suggested: false,
+    clear: "trash",
+    effect: "Those archived conversations can no longer be opened.",
+  }),
+];
+const kept = (path: string, owner: string, title: string, gigabytes: number, extra: Partial<Win>) =>
+  win(path, owner, title, gigabytes, { safety: "keep", clear: null, effect: null, ...extra });
+const items = [
+  ...wins,
+  kept("/Users/sam/.codex/sessions", "Codex", "Conversation transcripts", 35.9, {
+    kind: "history",
+    what: "The full log of every Codex conversation. Screenshots are stored inside the text, so image-heavy threads can take several GB each.",
+    tip: "Delete or archive old threads in Codex.",
+  }),
+  kept("/Users/sam/Pictures/Photos Library.photoslibrary", "Photos", "Photo library", 61, {
+    kind: "personal",
+  }),
+  kept("/Applications/Xcode.app", "Xcode", "The app itself", 12.3, { kind: "app" }),
+  kept("/Users/sam/.colima", "Docker (Colima)", "Virtual machines", 25.3, { kind: "vm" }),
+  kept("/Users/sam/code/orbit", "Code projects", "orbit", 9.1, { kind: "project" }),
+  kept("/Users/sam/.Trash", "Trash", "Trash", 9.5, { kind: "trash" }),
+  kept("/private/var", "macOS", "System databases and logs", 8.2, {
+    kind: "system",
+    safety: "system",
+  }),
+];
+const owners = [...new Set(items.map((item) => item.owner))]
+  .map((name) => ({
+    name,
+    size: items.filter((item) => item.owner === name).reduce((total, item) => total + item.size, 0),
+  }))
+  .sort((a, b) => b.size - a.size);
+const scanned = items.reduce((total, item) => total + item.size, 0);
+const report: Report = {
+  mount: "/",
+  name: "Macintosh HD",
+  total: 494 * GB,
+  free: 88 * GB,
+  used: 406 * GB,
+  scanned_at: now - 5 * 3600,
+  complete_access: true,
+  owners,
+  items: items.sort((a, b) => b.size - a.size),
+  reserved: [
+    { title: "macOS", what: "The sealed, read-only copy of macOS.", size: 13.8 * GB },
+    { title: "Memory swap", what: "Memory that macOS moved to the drive.", size: 3.2 * GB },
+  ],
+  unexplained: 406 * GB - scanned - 17 * GB,
+  unread: [{ path: "/private/var/protected", reason: "The system does not allow access" }],
+};
+const overview: Overview = {
+  windows: false,
+  full_access: true,
+  warn_at: [20, 10],
+  scan: null,
+  problems: {},
+  drives: [
+    {
+      mount: "/",
+      name: "Macintosh HD",
+      kind: "startup",
+      total: report.total,
+      free: report.free,
+      free_percent: 17.8,
+      watched: true,
+      scanned_at: report.scanned_at,
+      days_left: 23,
+      ready: 60.5 * GB,
+      trash: 9.5 * GB,
+    },
+    {
+      mount: "/Volumes/Archive",
+      name: "Archive",
+      kind: "drive",
+      total: 2000 * GB,
+      free: 1210 * GB,
+      free_percent: 60.5,
+      watched: true,
+      scanned_at: null,
+      days_left: null,
+      ready: 0,
+      trash: 0,
+    },
+  ],
+};
+const trash: DriveTrash[] = [
+  {
+    mount: "/",
+    name: "Macintosh HD",
+    error: null,
+    items: [
+      { path: "/Users/sam/.Trash/export", name: "export", days: 0, gigabytes: 1.2 },
+      { path: "/Users/sam/.Trash/old-build", name: "old-build", days: 12, gigabytes: 8.3 },
+    ].map(({ path, name, days, gigabytes }) => ({
+      path,
+      name,
+      original: null,
+      size: gigabytes * GB,
+      trashed_at: now - days * DAY,
+    })),
+  },
+];
+const explanation: Explanation = {
+  path: "/Users/sam/.codex/sessions",
+  size: 35.9 * GB,
+  freeable: 35.9 * GB,
+  modified: now - 600,
+  item: items.find((item) => item.path.endsWith("/sessions"))!,
+  is_item: true,
+  note: {
+    title: "Two huge threads",
+    what: "Most of this is two image-heavy threads from October.",
+    safety: "check",
+    by: "Claude",
+    at: now - 2 * DAY,
+  },
+  entries: ["2026", "2025", "index.jsonl"].map((name, index) => ({
+    name,
+    path: `/Users/sam/.codex/sessions/${name}`,
+    folder: index < 2,
+    size: [30, 5, 0.9][index] * GB,
+    freeable: [30, 5, 0.9][index] * GB,
+    modified: now - index * 40 * DAY,
+    title: index === 2 ? "Log or conversation transcript" : null,
+    safety: null,
+  })),
+  smaller: 0,
+};
+const preferences: Preferences = {
+  warn_at: [20, 10],
+  watch: {},
+  schedule: "daily",
+  ask_with: "t3",
+  t3_repository: "sam/notes",
+  agents_may_clean: false,
+  start_at_login: true,
+  command: "/Users/sam/.local/bin/litterbox",
+};
+const changes = {
+  from: now - 7 * DAY,
+  to: now,
+  used_delta: 14.2 * GB,
+  items: [
+    ["Code projects", "Rust build output: orbit", "/Users/sam/code/orbit/target", 20, 31.2],
+    ["Codex", "Conversation transcripts", "/Users/sam/.codex/sessions", 30.1, 35.9],
+    ["npm", "Download cache", "/Users/sam/.npm/_cacache", 8.9, 6.1],
+  ].map(([owner, title, path, before, after]) => ({
+    owner,
+    title,
+    path,
+    before: (before as number) * GB,
+    after: (after as number) * GB,
+    delta: ((after as number) - (before as number)) * GB,
+    mostly_in: null,
+  })),
+};
+
+/** Answers the app's commands, and records them in `window.calls`. */
+export async function useDemo(page: Page, label = "main", answers: Record<string, unknown> = {}) {
+  const all = {
+    overview,
+    report,
+    wins,
+    trash,
+    changes,
+    preferences,
+    explain: explanation,
+    take_request: null,
+    ask: "copied",
+    clear: [{ path: wins[0].path, title: "Code projects", freed: 31.2 * GB, error: null }],
+    ...answers,
+  };
+  await page.addInitScript(
+    ([answers, label]) => {
+      const calls: { command: string; input: unknown }[] = [];
+      Object.assign(window, {
+        calls,
+        __TAURI_INTERNALS__: {
+          metadata: { currentWindow: { label }, currentWebview: { label, windowLabel: label } },
+          transformCallback: () => 0,
+          invoke: async (command: string, input: unknown) => {
+            calls.push({ command, input });
+            const answer = (answers as Record<string, unknown>)[command];
+            if (answer && typeof answer === "object" && "fails" in answer) throw answer.fails;
+            return answer;
+          },
+        },
+        __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => undefined },
+      });
+    },
+    [all, label] as const,
+  );
+  await page.goto("/");
+}
+
+export const calls = (page: Page, command: string) =>
+  page.evaluate(
+    (command) =>
+      (window as unknown as { calls: { command: string; input: unknown }[] }).calls
+        .filter((call) => call.command === command)
+        .map((call) => call.input),
+    command,
+  );

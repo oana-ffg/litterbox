@@ -1,0 +1,48 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run format:check
+        working-directory: desktop
+      - run: npm test
+        working-directory: desktop
+      - run: cargo fmt --all --check
+      - run: cargo test --locked
+      # The app only compiles once its bundled command and interface exist.
+      - run: npm run tauri -- build --bundles ${{ runner.os == 'macOS' && 'app' || 'nsis' }}
+        working-directory: desktop
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: npm run test:ui
+        working-directory: desktop
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: interface-${{ runner.os }}
+          path: desktop/test-results
+          if-no-files-found: ignore

@@ -1,0 +1,85 @@
+import { expect, test } from "@playwright/test";
+import { calls, useDemo, wins } from "./demo";
+
+test("shows what uses the space and explains it", async ({ page }, info) => {
+  await useDemo(page);
+  await expect(page.getByRole("heading", { name: "Macintosh HD" })).toBeVisible();
+  await expect(page.getByText("nearly full in about 23 days")).toBeVisible();
+  await page.getByRole("button", { name: /^Codex/ }).click();
+  await page.getByRole("button", { name: /Conversation transcripts/ }).click();
+  await expect(page.getByText("The full log of every Codex conversation.")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("overview.png") });
+  await page.getByRole("button", { name: "Ask an agent" }).last().click();
+  await expect(page.getByText("Question copied")).toBeVisible();
+  expect(await calls(page, "ask")).toEqual([{ path: "/Users/sam/.codex/sessions" }]);
+  await page.getByRole("button", { name: "See what is inside" }).click();
+  await expect(page.getByText("Two huge threads")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("browse.png") });
+});
+
+test("ticks only what is safe and free to clear, and asks before clearing", async ({
+  page,
+}, info) => {
+  await useDemo(page);
+  await page.getByRole("button", { name: /^Clean up/ }).click();
+  await expect(page.getByLabel("Code projects: Rust build output").first()).toBeChecked();
+  await expect(page.getByLabel("Google Chrome: Browser cache")).toBeDisabled();
+  await expect(page.getByLabel("Codex: Archived conversations")).not.toBeChecked();
+  await expect(page.getByLabel("Trash on Macintosh HD: Today")).not.toBeChecked();
+  await page.screenshot({ path: info.outputPath("clean.png"), fullPage: true });
+
+  await page.getByLabel("Trash on Macintosh HD: Last 30 days").check();
+  await page.getByLabel("Codex: Archived conversations").check();
+  await page.getByRole("button", { name: "Clear…" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("58.4 GB of caches and build output in 5 places");
+  await expect(dialog).toContainText("23.9 GB in 1 folder moves to the Trash");
+  await expect(dialog).toContainText("8.3 GB in the Trash (1 item)");
+  await page.screenshot({ path: info.outputPath("confirm.png") });
+  expect(await calls(page, "clear")).toEqual([]);
+  await dialog.getByRole("button", { name: /^Clear/ }).click();
+  await expect(page.getByText("Cleared 31.2 GB.")).toBeVisible();
+  const [request] = (await calls(page, "clear")) as { paths: string[]; trash: unknown }[];
+  const expected = wins.filter((win) => win.suggested && !win.blocked).map((win) => win.path);
+  expect(request.paths.sort()).toEqual([...expected, "/Users/sam/.codex/archived_sessions"].sort());
+  expect(request.trash).toEqual([{ mount: "/", paths: ["/Users/sam/.Trash/old-build"] }]);
+});
+
+test("shows only what an agent picked", async ({ page }) => {
+  const select = ["/Users/sam/.npm/_cacache", "/Users/sam/Library/Caches/Google/Chrome"];
+  await useDemo(page, "main", { take_request: { select, browse: null } });
+  await expect(page.getByText("An agent picked these for you.")).toBeVisible();
+  await expect(page.getByLabel("npm: Download cache")).toBeChecked();
+  await expect(page.getByLabel("Code projects: Rust build output").first()).not.toBeChecked();
+  await expect(page.getByText("These are in use or cannot be cleared here:")).toBeVisible();
+});
+
+test("shows failures", async ({ page }) => {
+  await useDemo(page, "main", { report: { fails: "The scan file is damaged" } });
+  await expect(page.getByRole("alert")).toContainText("The scan file is damaged");
+});
+
+test("shows changes and saves settings", async ({ page }, info) => {
+  await useDemo(page);
+  await page.getByRole("button", { name: "What changed" }).click();
+  await expect(page.getByText("+11.2 GB")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("changes.png") });
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByLabel("GitHub Copilot app").check();
+  const saved = (await calls(page, "save_settings")) as { settings: Record<string, unknown> }[];
+  expect(saved[0].settings).toMatchObject({ ask_with: "copilot", warn_at: [20, 10] });
+  expect(saved[0].settings).not.toHaveProperty("start_at_login");
+  await page.screenshot({ path: info.outputPath("settings.png") });
+});
+
+test("fits the panel to its contents", async ({ page }, info) => {
+  await page.setViewportSize({ width: 340, height: 420 });
+  await useDemo(page, "panel");
+  await expect(page.getByText("88.0 GB free")).toBeVisible();
+  await expect
+    .poll(async () => (await calls(page, "resize_panel")).at(-1))
+    .toEqual({
+      height: await page.locator(".panel").evaluate((panel) => (panel as HTMLElement).offsetHeight),
+    });
+  await page.screenshot({ path: info.outputPath("panel.png") });
+});

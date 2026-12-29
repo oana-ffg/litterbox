@@ -1,0 +1,156 @@
+import type { Clear, DriveTrash, Kind, Report, Trashed, Win } from "./api";
+
+/** The parts of the usage bar, in the order whose colors stay distinguishable side by side. */
+export const PARTS = [
+  { id: "personal", label: "Your files" },
+  { id: "apps", label: "Apps and games" },
+  { id: "projects", label: "Projects" },
+  { id: "history", label: "Chat and app history" },
+  { id: "caches", label: "Caches and builds" },
+  { id: "machines", label: "Virtual machines and AI models" },
+  { id: "trash", label: "Trash" },
+  { id: "system", label: "System" },
+] as const;
+export type PartId = (typeof PARTS)[number]["id"];
+
+const PART_OF: Record<Kind, PartId> = {
+  personal: "personal",
+  download: "personal",
+  app: "apps",
+  game: "apps",
+  project: "projects",
+  history: "history",
+  cache: "caches",
+  build: "caches",
+  vm: "machines",
+  model: "machines",
+  trash: "trash",
+  system: "system",
+};
+
+export function usageParts(report: Report) {
+  const sizes = new Map<PartId, number>();
+  const add = (part: PartId, size: number) => sizes.set(part, (sizes.get(part) ?? 0) + size);
+  for (const item of report.items) add(PART_OF[item.kind], item.size);
+  for (const part of report.reserved) add("system", part.size);
+  add("system", report.unexplained);
+  return PARTS.map((part) => ({ ...part, size: sizes.get(part.id) ?? 0 })).filter(
+    (part) => part.size > 0,
+  );
+}
+
+export type Section = "ready" | "check" | "recent";
+export interface Group {
+  key: string;
+  section: Section;
+  owner: string;
+  title: string;
+  effect: string;
+  items: Win[];
+}
+const sum = (items: { freeable: number }[]) =>
+  items.reduce((total, item) => total + item.freeable, 0);
+
+/** Folders below this size only add noise to the clean-up list. */
+const SMALLEST = 1_000_000;
+
+/** One line per kind of thing, because there can be hundreds of build folders. */
+export function groupWins(wins: Win[]): Group[] {
+  const groups = new Map<string, Group>();
+  for (const item of wins) {
+    if (item.freeable < SMALLEST) continue;
+    const section = item.recent ? "recent" : item.safety === "safe" ? "ready" : "check";
+    // App caches share a rule but belong to different apps.
+    const key = `${section} ${item.rule} ${item.owner}`;
+    const group = groups.get(key);
+    if (group) group.items.push(item);
+    else
+      groups.set(key, {
+        key,
+        section,
+        owner: item.owner,
+        title: item.group,
+        effect: item.effect ?? "",
+        items: [item],
+      });
+  }
+  return [...groups.values()].sort((a, b) => sum(b.items) - sum(a.items));
+}
+
+const inside = (path: string, folder: string) =>
+  path.startsWith(folder) && /^[\\/]/.test(path.slice(folder.length));
+
+/** Selected items without those that are inside another selected one. */
+export function outermost<T extends { path: string }>(items: T[]): T[] {
+  const paths = new Set(items.map((item) => item.path));
+  return items.filter((item) => {
+    for (let end = item.path.length - 1; end > 0; end--) {
+      if (/[\\/]/.test(item.path[end]) && paths.has(item.path.slice(0, end))) return false;
+    }
+    return true;
+  });
+}
+
+export const goesToTrash = (clear: Clear | null) => clear === "trash";
+
+/** What clearing the selection does. Things moved to the Trash free nothing yet. */
+export function selectionTotals(items: Win[]) {
+  const chosen = outermost(items);
+  const trashed = chosen.filter((item) => goesToTrash(item.clear));
+  const deleted = chosen.filter((item) => !goesToTrash(item.clear));
+  return {
+    trashed: sum(trashed),
+    deleted: sum(deleted),
+    trashedCount: trashed.length,
+    deletedCount: deleted.length,
+  };
+}
+
+export interface TrashGroup {
+  key: string;
+  mount: string;
+  label: string;
+  items: Trashed[];
+}
+const AGES = [
+  { label: "Today", days: 0 },
+  { label: "Yesterday", days: 1 },
+  { label: "Last 7 days", days: 7 },
+  { label: "Last 30 days", days: 30 },
+  { label: "Older than 30 days", days: Infinity },
+];
+
+/** Groups the Trash by when things were thrown away, newest first. */
+export function groupTrash(drive: DriveTrash, now = new Date()): TrashGroup[] {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000;
+  const groups = AGES.map(({ label }) => ({
+    key: `${drive.mount} ${label}`,
+    mount: drive.mount,
+    label,
+    items: [] as Trashed[],
+  }));
+  for (const item of drive.items) {
+    const days = Math.ceil((today - item.trashed_at) / 86_400);
+    groups[AGES.findIndex((age) => days <= age.days)].items.push(item);
+  }
+  return groups.filter((group) => group.items.length > 0);
+}
+
+/** Folder names from the drive down, for the path above the browser. */
+export function breadcrumbs(path: string, mount: string, name: string) {
+  const crumbs = [{ name, path: mount }];
+  const separator = mount.includes("\\") ? "\\" : "/";
+  let at = mount.replace(/[\\/]$/, "");
+  const rest = path.slice(mount.length).split(separator).filter(Boolean);
+  for (const part of rest) {
+    at = `${at}${separator}${part}`;
+    crumbs.push({ name: part, path: at });
+  }
+  return crumbs;
+}
+
+export function mountOf(path: string, mounts: string[]): string | undefined {
+  return mounts
+    .filter((mount) => path === mount || inside(path, mount.replace(/[\\/]$/, "")))
+    .sort((a, b) => b.length - a.length)[0];
+}

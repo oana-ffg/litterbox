@@ -1,0 +1,1424 @@
+# What LitterBox knows about the things that fill drives.
+#
+# path     Where it lives. `~` is the home folder, `{app}` captures a folder name and `*` matches
+#          any part of one name. Windows rules may start with %LOCALAPPDATA%, %APPDATA%,
+#          %PROGRAMDATA%, %PROGRAMFILES%, %PROGRAMFILES(X86)% or %SYSTEMROOT%. `/` at the start of
+#          a Windows path means any drive.
+# os       mac or windows, for paths that start at the top of a drive.
+# folder   Alternative to `path`: a folder name that counts anywhere outside apps, caches and
+#          system folders. `needs` lists contents of the folder (self:) or its parent (parent:);
+#          one of them must be there. The first rule that fits wins.
+# file     True when the rule names a file.
+# owner    Who created it. `{app}` and `{project}` are filled in.
+# kind     cache, build, history, app, download, trash, system, project, personal, model, vm, game
+# safety   safe    LitterBox may delete it; the owner downloads or rebuilds it.
+#          check   Worth a look. It can go to the Trash after a review.
+#          keep    Personal data or data an app needs. LitterBox never removes it.
+#          system  Managed by the operating system.
+# clear    contents  Delete what is inside and keep the folder.
+#          delete    Delete the folder.
+#          trash     Move it to the Trash.
+#          [command] Run the owner's own cleanup command.
+# quiet_days  Suggest it only when nothing inside changed for this many days.
+# running  Processes that must be closed first.
+# effect   What happens after clearing it.
+# tip      How to deal with it when LitterBox does not clear it.
+
+# Folder names that belong to an app with another name.
+[aliases]
+"T3 Code (Beta)" = "T3 Code"
+"t3code-updater" = "T3 Code"
+"ChatGPT" = "Codex"
+"com.openai.codex" = "Codex"
+"Google" = "Google Chrome"
+"Code" = "Visual Studio Code"
+"claude-cli-nodejs" = "Claude"
+"NVIDIA Corporation" = "NVIDIA"
+
+# ── AI agents ────────────────────────────────────────────────────────────────────────────────
+[[rule]]
+id = "codex"
+path = "~/.codex"
+owner = "Codex"
+title = "Codex data"
+kind = "app"
+safety = "keep"
+what = "Settings, history and tools for Codex and the ChatGPT desktop app."
+
+[[rule]]
+id = "codex.sessions"
+path = "~/.codex/sessions"
+owner = "Codex"
+title = "Conversation transcripts"
+kind = "history"
+safety = "keep"
+what = "The full log of every Codex conversation. Screenshots are stored inside the text, so image-heavy threads can take several GB each."
+tip = "Delete or archive old threads in Codex or ChatGPT. Codex needs these files to reopen a conversation."
+
+[[rule]]
+id = "codex.archived"
+path = "~/.codex/archived_sessions"
+owner = "Codex"
+title = "Archived conversations"
+kind = "history"
+safety = "check"
+clear = "trash"
+what = "Transcripts of conversations you archived. Archiving only moves them here, it frees no space."
+effect = "Those archived conversations can no longer be opened."
+
+[[rule]]
+id = "codex.history-db"
+path = "~/.codex/thread_history*.sqlite*"
+file = true
+owner = "Codex"
+title = "Conversation database"
+kind = "history"
+safety = "keep"
+what = "A second copy of the conversations, indexed so Codex can load them quickly."
+tip = "Do not delete it by hand while Codex runs. It shrinks when threads are deleted in Codex."
+
+[[rule]]
+id = "codex.images"
+path = "~/.codex/generated_images"
+owner = "Codex"
+title = "Generated images"
+kind = "history"
+safety = "check"
+clear = "trash"
+what = "Every image Codex generated, kept after the conversation ends."
+effect = "The images disappear from old conversations."
+
+[[rule]]
+id = "codex.worktrees"
+path = "~/.codex/worktrees"
+owner = "Codex"
+title = "Worktrees"
+kind = "project"
+safety = "check"
+clear = "trash"
+what = "Separate working copies of your repositories that Codex made for its threads."
+effect = "Work that was never committed or pushed is lost once the Trash is emptied."
+
+[[rule]]
+id = "claude"
+path = "~/.claude"
+owner = "Claude"
+title = "Claude Code data"
+kind = "app"
+safety = "keep"
+what = "Settings, skills and history for Claude Code."
+
+[[rule]]
+id = "claude.transcripts"
+path = "~/.claude/projects"
+owner = "Claude"
+title = "Conversation transcripts"
+kind = "history"
+safety = "keep"
+what = "The log of every Claude Code conversation, one folder per project."
+tip = "The cleanupPeriodDays setting in Claude Code decides how long these are kept."
+
+[[rule]]
+id = "claude.versions"
+path = "~/.local/share/claude/versions"
+owner = "Claude"
+title = "Installed CLI versions"
+kind = "app"
+safety = "keep"
+what = "The current Claude Code program and a few earlier versions. Claude Code removes old ones itself."
+
+[[rule]]
+id = "claude.vm.mac"
+path = "~/Library/Application Support/Claude/vm_bundles"
+owner = "Claude"
+title = "Virtual machine"
+kind = "vm"
+safety = "keep"
+what = "The Linux machine the Claude desktop app runs tasks in."
+
+[[rule]]
+id = "claude.vm.windows"
+path = "%APPDATA%/Claude/vm_bundles"
+owner = "Claude"
+title = "Virtual machine"
+kind = "vm"
+safety = "keep"
+what = "The Linux machine the Claude desktop app runs tasks in."
+
+[[rule]]
+id = "t3"
+path = "~/.t3"
+owner = "T3 Code"
+title = "T3 Code data"
+kind = "app"
+safety = "keep"
+what = "T3 Code's threads, tools and settings."
+
+[[rule]]
+id = "t3.scratch"
+path = "~/.t3/scratch"
+owner = "T3 Code"
+title = "Scratch folders"
+kind = "project"
+safety = "keep"
+what = "One working folder per thread that has no project. Agents clone repositories and build in them, and nothing cleans them up."
+tip = "Clear old folders one at a time. LitterBox lists each of them separately."
+
+[[rule]]
+id = "t3.scratch.thread"
+path = "~/.t3/scratch/{thread}"
+owner = "T3 Code"
+title = "Scratch: {thread}"
+kind = "project"
+safety = "check"
+clear = "trash"
+what = "The working folder of one T3 thread without a project."
+effect = "The thread stays, but its files are gone once the Trash is emptied. That includes commits that were never pushed."
+
+[[rule]]
+id = "t3.worktrees"
+path = "~/.t3/worktrees/{project}/{worktree}"
+owner = "T3 Code"
+title = "Worktree: {project}/{worktree}"
+kind = "project"
+safety = "check"
+clear = "trash"
+what = "A separate working copy of a repository that T3 made for one thread. Most of it is usually dependencies and build output."
+effect = "The thread loses its files, including work that was never pushed."
+
+[[rule]]
+id = "t3.database"
+path = "~/.t3/userdata/state*.sqlite*"
+file = true
+owner = "T3 Code"
+title = "Thread database"
+kind = "history"
+safety = "keep"
+what = "All T3 threads and messages."
+
+[[rule]]
+id = "t3.antigravity"
+path = "~/.t3/userdata/providers/antigravity"
+owner = "T3 Code"
+title = "Antigravity conversations"
+kind = "history"
+safety = "keep"
+what = "History and working data for Gemini threads that run through T3."
+
+[[rule]]
+id = "t3.logs"
+path = "~/.t3/userdata/logs"
+owner = "T3 Code"
+title = "Logs"
+kind = "cache"
+safety = "check"
+clear = "trash"
+what = "Diagnostic logs of T3 and the agents it runs."
+effect = "Old problems can no longer be traced in the logs."
+
+[[rule]]
+id = "t3.caches"
+path = "~/.t3/caches"
+owner = "T3 Code"
+title = "Cache"
+kind = "cache"
+safety = "keep"
+what = "Files T3 can download again. T3 cleans them up itself."
+
+[[rule]]
+id = "t3.app.mac"
+path = "~/Library/Application Support/t3code*"
+owner = "T3 Code"
+title = "App window data"
+kind = "app"
+safety = "keep"
+what = "The T3 app's browser storage and cache."
+
+[[rule]]
+id = "antigravity"
+path = "~/.gemini"
+owner = "Antigravity"
+title = "Gemini and Antigravity data"
+kind = "app"
+safety = "keep"
+what = "Conversations, settings and tools for Gemini agents."
+
+[[rule]]
+id = "codex-runtimes"
+path = "~/.cache/codex-runtimes"
+owner = "Codex"
+title = "Downloaded runtimes"
+kind = "cache"
+safety = "check"
+clear = "trash"
+running = ["codex", "ChatGPT"]
+what = "Python and Node bundles Codex downloaded to run its tools."
+effect = "Codex downloads the current one again when it needs it."
+
+# ── Package caches ───────────────────────────────────────────────────────────────────────────
+[[rule]]
+id = "uv"
+path = "~/.cache/uv"
+owner = "uv (Python)"
+title = "Package cache"
+kind = "cache"
+safety = "safe"
+clear = ["uv", "cache", "clean"]
+running = ["uv"]
+what = "Python packages uv downloaded. Projects often share these files, so clearing it can free less than its size."
+effect = "uv downloads packages again the next time a project needs them."
+
+[[rule]]
+id = "uv.windows"
+path = "%LOCALAPPDATA%/uv/cache"
+owner = "uv (Python)"
+title = "Package cache"
+kind = "cache"
+safety = "safe"
+clear = ["uv", "cache", "clean"]
+running = ["uv"]
+what = "Python packages uv downloaded."
+effect = "uv downloads packages again the next time a project needs them."
+
+[[rule]]
+id = "uv.tools"
+path = "~/.local/share/uv"
+owner = "uv (Python)"
+title = "Python versions and tools"
+kind = "app"
+safety = "keep"
+what = "Python itself and command line tools, installed through uv."
+
+[[rule]]
+id = "npm.cache"
+path = "~/.npm/_cacache"
+owner = "npm"
+title = "Download cache"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+what = "Every package npm has downloaded."
+effect = "The next npm install downloads its packages again."
+
+[[rule]]
+id = "npm.cache.windows"
+path = "%LOCALAPPDATA%/npm-cache/_cacache"
+owner = "npm"
+title = "Download cache"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+what = "Every package npm has downloaded."
+effect = "The next npm install downloads its packages again."
+
+[[rule]]
+id = "npm.npx"
+path = "~/.npm/_npx/{hash}"
+owner = "npm"
+title = "npx tools"
+kind = "cache"
+safety = "safe"
+clear = "delete"
+quiet_days = 2
+what = "Tools that were run once with npx. `npm cache clean` leaves these behind."
+effect = "npx downloads the tool again the next time it runs."
+
+[[rule]]
+id = "npm.npx.windows"
+path = "%LOCALAPPDATA%/npm-cache/_npx/{hash}"
+owner = "npm"
+title = "npx tools"
+kind = "cache"
+safety = "safe"
+clear = "delete"
+quiet_days = 2
+what = "Tools that were run once with npx. `npm cache clean` leaves these behind."
+effect = "npx downloads the tool again the next time it runs."
+
+[[rule]]
+id = "pnpm.mac"
+path = "~/Library/pnpm/store"
+owner = "pnpm"
+title = "Package store"
+kind = "cache"
+safety = "safe"
+clear = ["pnpm", "store", "prune"]
+what = "Packages shared by every pnpm project on this drive. Only packages no project uses can be cleared."
+effect = "Unused packages are downloaded again if a project needs them later."
+
+[[rule]]
+id = "pnpm.windows"
+path = "%LOCALAPPDATA%/pnpm/store"
+owner = "pnpm"
+title = "Package store"
+kind = "cache"
+safety = "safe"
+clear = ["pnpm", "store", "prune"]
+what = "Packages shared by every pnpm project on this drive. Only packages no project uses can be cleared."
+effect = "Unused packages are downloaded again if a project needs them later."
+
+[[rule]]
+id = "homebrew.cache"
+path = "~/Library/Caches/Homebrew"
+owner = "Homebrew"
+title = "Downloaded installers"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+what = "Installers Homebrew keeps after installing or updating."
+effect = "Nothing changes for installed tools."
+
+[[rule]]
+id = "homebrew"
+os = "mac"
+path = "/opt/homebrew"
+owner = "Homebrew"
+title = "Installed tools"
+kind = "app"
+safety = "keep"
+what = "Everything installed with Homebrew."
+tip = "`brew autoremove` removes dependencies nothing needs any more."
+
+[[rule]]
+id = "pip.mac"
+path = "~/Library/Caches/pip"
+owner = "pip (Python)"
+title = "Package cache"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+what = "Python packages pip downloaded."
+effect = "pip downloads them again when needed."
+
+[[rule]]
+id = "pip.windows"
+path = "%LOCALAPPDATA%/pip/cache"
+owner = "pip (Python)"
+title = "Package cache"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+what = "Python packages pip downloaded."
+effect = "pip downloads them again when needed."
+
+[[rule]]
+id = "swiftpm"
+path = "~/Library/Caches/org.swift.swiftpm"
+owner = "Xcode"
+title = "Swift package cache"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+running = ["Xcode", "xcodebuild", "swift-build"]
+what = "Swift packages that Xcode and Swift downloaded."
+effect = "They are downloaded again on the next build."
+
+[[rule]]
+id = "playwright.mac"
+path = "~/Library/Caches/ms-playwright"
+owner = "Playwright"
+title = "Test browsers"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+what = "Complete copies of Chromium, Firefox and WebKit for browser tests. Each Playwright version brings its own set."
+effect = "Tests fail until `npx playwright install` downloads the browsers again."
+
+[[rule]]
+id = "playwright.windows"
+path = "%LOCALAPPDATA%/ms-playwright"
+owner = "Playwright"
+title = "Test browsers"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+what = "Complete copies of Chromium, Firefox and WebKit for browser tests. Each Playwright version brings its own set."
+effect = "Tests fail until `npx playwright install` downloads the browsers again."
+
+[[rule]]
+id = "puppeteer"
+path = "~/.cache/puppeteer"
+owner = "Puppeteer"
+title = "Test browsers"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+what = "Copies of Chrome that Puppeteer downloaded."
+effect = "Puppeteer needs to download Chrome again."
+
+[[rule]]
+id = "huggingface"
+path = "~/.cache/huggingface"
+owner = "Hugging Face"
+title = "Downloaded AI models"
+kind = "model"
+safety = "check"
+clear = "trash"
+what = "Models and datasets downloaded by Python tools."
+effect = "Tools that use a model download it again, which can take a while."
+
+[[rule]]
+id = "cargo.registry"
+path = "~/.cargo/registry"
+owner = "Rust"
+title = "Downloaded crates"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+running = ["cargo", "rustc"]
+what = "Source code of every Rust dependency you have built."
+effect = "Cargo downloads the crates again on the next build."
+
+[[rule]]
+id = "cargo.git"
+path = "~/.cargo/git"
+owner = "Rust"
+title = "Downloaded crates (Git)"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+running = ["cargo", "rustc"]
+what = "Rust dependencies that come straight from Git."
+effect = "Cargo downloads them again on the next build."
+
+[[rule]]
+id = "rustup"
+path = "~/.rustup/toolchains/{toolchain}"
+owner = "Rust"
+title = "Toolchain {toolchain}"
+kind = "app"
+safety = "keep"
+what = "One installed version of the Rust compiler. Projects that pin a version install their own."
+tip = "Remove a version you do not need with `rustup toolchain uninstall {toolchain}`."
+
+[[rule]]
+id = "go.modules"
+path = "~/go/pkg/mod"
+owner = "Go"
+title = "Module cache"
+kind = "cache"
+safety = "safe"
+clear = ["go", "clean", "-modcache"]
+what = "Go packages that were downloaded."
+effect = "Go downloads them again on the next build."
+
+[[rule]]
+id = "go.build.mac"
+path = "~/Library/Caches/go-build"
+owner = "Go"
+title = "Build cache"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+what = "Compiled Go packages."
+effect = "The next Go build is slower."
+
+[[rule]]
+id = "gradle"
+path = "~/.gradle/caches"
+owner = "Gradle"
+title = "Build cache"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+running = ["java"]
+what = "Dependencies and build results for Android and Java projects."
+effect = "The next build downloads and compiles more."
+
+[[rule]]
+id = "nuget"
+path = "~/.nuget/packages"
+owner = ".NET"
+title = "NuGet packages"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+running = ["dotnet", "devenv", "MSBuild"]
+what = "Every NuGet package your .NET projects use."
+effect = "The next restore downloads them again."
+
+[[rule]]
+id = "nvm"
+path = "~/.nvm/versions/node/{version}"
+owner = "Node.js"
+title = "Node {version}"
+kind = "app"
+safety = "keep"
+what = "One installed version of Node, with the global packages installed for it."
+tip = "Remove a version you do not need with `nvm uninstall {version}`."
+
+[[rule]]
+id = "fnm"
+path = "~/.local/share/fnm/node-versions/{version}"
+owner = "Node.js"
+title = "Node {version}"
+kind = "app"
+safety = "keep"
+what = "One installed version of Node, with the global packages installed for it."
+tip = "Remove a version you do not need with `fnm uninstall {version}`."
+
+# ── Virtual machines and models ──────────────────────────────────────────────────────────────
+[[rule]]
+id = "colima"
+path = "~/.colima"
+owner = "Docker (Colima)"
+title = "Virtual machines"
+kind = "vm"
+safety = "keep"
+what = "The disks of Colima's Docker machines, with all images, containers and volumes."
+tip = "`colima list` shows the machines, and `colima delete <name>` removes one with everything in it."
+
+[[rule]]
+id = "docker.mac"
+path = "~/Library/Containers/com.docker.docker"
+owner = "Docker"
+title = "Virtual machine"
+kind = "vm"
+safety = "keep"
+what = "Docker Desktop's disk, with all images, containers and volumes."
+tip = "`docker system df` shows what is inside, and `docker system prune` clears what is unused."
+
+[[rule]]
+id = "docker.windows"
+path = "%LOCALAPPDATA%/Docker/wsl"
+owner = "Docker"
+title = "Virtual machine"
+kind = "vm"
+safety = "keep"
+what = "Docker Desktop's disk, with all images, containers and volumes. It grows but never shrinks by itself."
+tip = "`docker system prune` clears what is unused. Compact the disk afterwards to get the space back."
+
+[[rule]]
+id = "ollama"
+path = "~/.ollama/models"
+owner = "Ollama"
+title = "AI models"
+kind = "model"
+safety = "keep"
+what = "Models downloaded for running AI on this computer."
+tip = "`ollama list` shows them, and `ollama rm <model>` removes one."
+
+[[rule]]
+id = "lmstudio"
+path = "~/.lmstudio/models"
+owner = "LM Studio"
+title = "AI models"
+kind = "model"
+safety = "keep"
+what = "Models downloaded for running AI on this computer."
+tip = "Remove models you do not use in LM Studio under My Models."
+
+# ── Xcode ────────────────────────────────────────────────────────────────────────────────────
+[[rule]]
+id = "xcode.developer"
+path = "~/Library/Developer"
+owner = "Xcode"
+title = "Developer files"
+kind = "app"
+safety = "keep"
+what = "Files that Xcode and its tools keep outside your projects."
+
+[[rule]]
+id = "xcode.derived"
+path = "~/Library/Developer/Xcode/DerivedData"
+owner = "Xcode"
+title = "Build output (DerivedData)"
+kind = "build"
+safety = "safe"
+clear = "contents"
+running = ["Xcode", "xcodebuild"]
+what = "Compiled apps, indexes and logs for every project built with Xcode."
+effect = "The next build of each project starts from scratch."
+
+[[rule]]
+id = "xcode.symbols"
+path = "~/Library/Developer/Xcode/* DeviceSupport/{device}"
+owner = "Xcode"
+title = "Debug symbols: {device}"
+kind = "cache"
+safety = "check"
+clear = "trash"
+running = ["Xcode"]
+what = "Debug symbols for one device on one iOS version. A new set arrives with every iOS update, and old ones stay."
+effect = "Xcode copies the symbols again when that device connects. Symbols for an iOS version you no longer have are not coming back."
+
+[[rule]]
+id = "xcode.archives"
+path = "~/Library/Developer/Xcode/Archives"
+owner = "Xcode"
+title = "App archives"
+kind = "history"
+safety = "check"
+clear = "trash"
+what = "Builds you archived for release, with the symbols needed to read their crash reports."
+effect = "Crash reports from those releases can no longer be decoded."
+
+[[rule]]
+id = "simulator.device"
+path = "~/Library/Developer/CoreSimulator/Devices/{device}"
+owner = "iOS Simulator"
+title = "Simulator {device}"
+kind = "vm"
+safety = "keep"
+what = "The storage of one simulated device: its apps and their data."
+tip = "`xcrun simctl erase {device}` empties it. `xcrun simctl delete unavailable` removes simulators whose iOS version is gone."
+
+[[rule]]
+id = "simulator.caches"
+path = "~/Library/Developer/CoreSimulator/Caches"
+owner = "iOS Simulator"
+title = "Cache"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+running = ["Simulator"]
+what = "Prepared system files that let simulators start faster."
+effect = "The next simulator start is slower."
+
+[[rule]]
+id = "simulator.runtime"
+os = "mac"
+path = "/System/Library/AssetsV2/com_apple_MobileAsset_{platform}SimulatorRuntime"
+owner = "iOS Simulator"
+title = "{platform} runtime"
+kind = "vm"
+safety = "system"
+what = "The system software that simulators run."
+tip = "Remove versions you no longer test in Xcode under Settings > Components."
+
+# ── Build output anywhere ────────────────────────────────────────────────────────────────────
+[[rule]]
+id = "build.cargo"
+folder = "*"
+needs = ["self:rustc"]
+owner = "Code projects"
+title = "Rust build output: {project}"
+kind = "build"
+safety = "safe"
+clear = "delete"
+quiet_days = 3
+running = ["cargo", "rustc"]
+what = "Compiled Rust code. It is often several GB per project."
+effect = "The next build starts from scratch."
+
+[[rule]]
+id = "build.node"
+folder = "node_modules"
+needs = ["parent:node", "parent:git"]
+owner = "Code projects"
+title = "Node packages: {project}"
+kind = "build"
+safety = "safe"
+clear = "delete"
+quiet_days = 14
+what = "Packages installed for one JavaScript project."
+effect = "Run the project's install command before using it again."
+
+[[rule]]
+id = "build.venv"
+folder = "*"
+needs = ["self:venv"]
+owner = "Code projects"
+title = "Python environment: {project}"
+kind = "build"
+safety = "check"
+clear = "trash"
+quiet_days = 14
+what = "A Python installation with the packages of one project. Some tools keep your own scripts in the same folder, so look inside first."
+effect = "The project cannot run until its environment is created again."
+
+[[rule]]
+id = "build.dotnet"
+folder = "obj"
+needs = ["parent:dotnet"]
+owner = "Code projects"
+title = ".NET build files: {project}"
+kind = "build"
+safety = "safe"
+clear = "delete"
+quiet_days = 3
+running = ["dotnet", "devenv", "MSBuild"]
+what = "Intermediate files from .NET builds."
+effect = "The next build starts from scratch."
+
+[[rule]]
+id = "build.derived"
+folder = "DerivedData"
+owner = "Code projects"
+title = "Xcode build output: {project}"
+kind = "build"
+safety = "check"
+clear = "trash"
+quiet_days = 3
+running = ["Xcode", "xcodebuild"]
+what = "Compiled apps and logs that a project keeps in its own folder."
+effect = "The next build starts from scratch."
+
+[[rule]]
+id = "build.swift"
+folder = ".build"
+needs = ["parent:swift"]
+owner = "Code projects"
+title = "Swift build output: {project}"
+kind = "build"
+safety = "safe"
+clear = "delete"
+quiet_days = 3
+running = ["swift-build", "xcodebuild"]
+what = "Compiled code of a Swift package."
+effect = "The next build starts from scratch."
+
+[[rule]]
+id = "build.tagged"
+folder = "*"
+needs = ["self:cache-tag"]
+owner = "Code projects"
+title = "Cache: {name}"
+kind = "cache"
+safety = "check"
+clear = "trash"
+quiet_days = 3
+what = "The tool that made this folder marked it as a cache, so it can be rebuilt."
+effect = "The tool that uses it is slower the next time."
+
+[[rule]]
+id = "project"
+folder = "*"
+needs = ["self:git"]
+owner = "Code projects"
+title = "{project}"
+kind = "project"
+safety = "keep"
+what = "A Git repository: source files and history. Its dependencies and build output are listed separately."
+
+# ── macOS: apps and personal files ───────────────────────────────────────────────────────────
+[[rule]]
+id = "mac.app"
+os = "mac"
+path = "/Applications/{app}.app"
+owner = "{app}"
+title = "The app itself"
+kind = "app"
+safety = "keep"
+what = "The installed app."
+tip = "Move it to the Trash in Finder if you no longer use it."
+
+[[rule]]
+id = "mac.support"
+path = "~/Library/Application Support/{app}"
+owner = "{app}"
+title = "App data"
+kind = "app"
+safety = "keep"
+what = "What this app stores: settings, databases and downloads."
+
+[[rule]]
+id = "mac.container"
+path = "~/Library/Containers/{app}"
+owner = "{app}"
+title = "App data"
+kind = "app"
+safety = "keep"
+what = "The private storage of a sandboxed app."
+
+[[rule]]
+id = "mac.group"
+path = "~/Library/Group Containers/{app}"
+owner = "{app}"
+title = "Shared app data"
+kind = "app"
+safety = "keep"
+what = "Storage shared by apps from the same developer."
+
+[[rule]]
+id = "mac.cache"
+path = "~/Library/Caches/{app}"
+owner = "{app}"
+title = "Cache"
+kind = "cache"
+safety = "check"
+clear = "trash"
+what = "Temporary files this app keeps to work faster. Apps are supposed to recreate them."
+effect = "The app may be slower or download things again at first."
+
+[[rule]]
+id = "mac.cache.updater"
+path = "~/Library/Caches/{app}.ShipIt"
+owner = "{app}"
+title = "Leftover update"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+quiet_days = 2
+what = "An update this app downloaded and unpacked."
+effect = "Nothing changes. The app downloads the next update as usual."
+
+[[rule]]
+id = "chrome.cache"
+path = "~/Library/Caches/Google/Chrome"
+owner = "Google Chrome"
+title = "Browser cache"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+running = ["Google Chrome"]
+what = "Copies of websites you visited. Bookmarks, passwords and sign-ins are stored elsewhere."
+effect = "Websites load a little slower the first time."
+
+[[rule]]
+id = "chrome.clones"
+os = "mac"
+path = "/private/var/folders/*/*/X/com.google.Chrome.code_sign_clone"
+owner = "Google Chrome"
+title = "Update copies"
+kind = "cache"
+safety = "system"
+what = "Copies Chrome makes of itself when it starts. They share their storage with the installed app, so other tools can report over 100 GB here when almost nothing is used."
+tip = "Quit Chrome or restart the Mac to clear them."
+
+[[rule]]
+id = "mac.logs"
+path = "~/Library/Logs"
+owner = "macOS"
+title = "Logs and crash reports"
+kind = "cache"
+safety = "check"
+clear = "trash"
+what = "Diagnostic logs of your apps."
+effect = "Old crashes can no longer be investigated."
+
+[[rule]]
+id = "mac.backups"
+path = "~/Library/Application Support/MobileSync/Backup"
+owner = "iPhone and iPad"
+title = "Device backups"
+kind = "personal"
+safety = "keep"
+what = "Full backups of your iPhone or iPad made on this Mac."
+tip = "Manage them in Finder: select the device, then Manage Backups."
+
+[[rule]]
+id = "mac.icloud"
+path = "~/Library/Mobile Documents"
+owner = "iCloud Drive"
+title = "Downloaded files"
+kind = "personal"
+safety = "keep"
+what = "iCloud files that are stored on this Mac. Files that are only in iCloud take no space."
+tip = "Right-click a folder in Finder and choose Remove Download. The files stay in iCloud."
+
+[[rule]]
+id = "mac.cloudstorage"
+path = "~/Library/CloudStorage/{app}"
+owner = "{app}"
+title = "Downloaded files"
+kind = "personal"
+safety = "keep"
+what = "Cloud files that are stored on this Mac."
+
+[[rule]]
+id = "mac.mail"
+path = "~/Library/Mail"
+owner = "Mail"
+title = "Messages and attachments"
+kind = "personal"
+safety = "keep"
+what = "Your mail, stored for offline use and search."
+
+[[rule]]
+id = "mac.messages"
+path = "~/Library/Messages"
+owner = "Messages"
+title = "Messages and attachments"
+kind = "personal"
+safety = "keep"
+what = "Your conversations with every photo and file in them."
+tip = "Review large attachments in System Settings > General > Storage > Messages."
+
+[[rule]]
+id = "mac.photos"
+path = "~/Pictures/*.photoslibrary"
+owner = "Photos"
+title = "Photo library"
+kind = "personal"
+safety = "keep"
+what = "Your photos and videos."
+tip = "Turn on Optimize Mac Storage in Photos to keep the originals in iCloud only."
+
+[[rule]]
+id = "mac.photos.index"
+path = "~/Pictures/*.photoslibrary/database/search"
+owner = "Photos"
+title = "Search index"
+kind = "system"
+safety = "system"
+what = "The index macOS builds so you can search your photos. It holds no photos."
+tip = "Do not delete it by hand. If it keeps growing, hold Option and Command while opening Photos to repair the library."
+
+[[rule]]
+id = "mac.applibrary"
+path = "~/Library"
+owner = "macOS"
+title = "Other app and system data"
+kind = "system"
+safety = "keep"
+what = "Settings, databases and support files of macOS and your apps."
+
+[[rule]]
+id = "photos.library"
+folder = "*.photoslibrary"
+owner = "Photos"
+title = "Photo library: {name}"
+kind = "personal"
+safety = "keep"
+what = "Photos and videos in an Apple Photos library."
+
+[[rule]]
+id = "home.downloads"
+path = "~/Downloads"
+owner = "Your files"
+title = "Downloads"
+kind = "personal"
+safety = "keep"
+what = "Files you downloaded. Installers here are usually finished with once the app is installed."
+tip = "Sort the folder by size and remove what you no longer need."
+
+[[rule]]
+id = "home.documents"
+path = "~/Documents"
+owner = "Your files"
+title = "Documents"
+kind = "personal"
+safety = "keep"
+what = "Your documents."
+
+[[rule]]
+id = "home.desktop"
+path = "~/Desktop"
+owner = "Your files"
+title = "Desktop"
+kind = "personal"
+safety = "keep"
+what = "Files on your desktop."
+
+[[rule]]
+id = "home.pictures"
+path = "~/Pictures"
+owner = "Your files"
+title = "Pictures"
+kind = "personal"
+safety = "keep"
+what = "Your pictures."
+
+[[rule]]
+id = "home.movies"
+path = "~/Movies"
+owner = "Your files"
+title = "Movies"
+kind = "personal"
+safety = "keep"
+what = "Your videos."
+
+[[rule]]
+id = "home.videos"
+path = "~/Videos"
+owner = "Your files"
+title = "Videos"
+kind = "personal"
+safety = "keep"
+what = "Your videos."
+
+[[rule]]
+id = "home.music"
+path = "~/Music"
+owner = "Your files"
+title = "Music"
+kind = "personal"
+safety = "keep"
+what = "Your music."
+
+[[rule]]
+id = "home"
+path = "~"
+owner = "Your files"
+title = "Other files in your home folder"
+kind = "personal"
+safety = "keep"
+what = "Files directly in your home folder, and folders LitterBox does not recognise."
+
+[[rule]]
+id = "users"
+path = "/Users/{user}"
+owner = "Other accounts"
+title = "{user}"
+kind = "personal"
+safety = "keep"
+what = "The files of another account on this computer."
+
+# ── macOS: system ────────────────────────────────────────────────────────────────────────────
+[[rule]]
+id = "mac.trash"
+path = "~/.Trash"
+owner = "Trash"
+title = "Trash"
+kind = "trash"
+safety = "keep"
+what = "Files you or your agents threw away. They keep using space until the Trash is emptied."
+tip = "Empty this drive's Trash from the Trash tab."
+
+[[rule]]
+id = "volume.trash"
+os = "mac"
+path = "/Volumes/*/.Trashes"
+owner = "Trash"
+title = "Trash on this drive"
+kind = "trash"
+safety = "keep"
+what = "Every drive has its own Trash. Files deleted from this drive stay here until it is emptied."
+tip = "Empty this drive's Trash from the Trash tab."
+
+[[rule]]
+id = "volume.spotlight"
+os = "mac"
+path = "/Volumes/*/.Spotlight-V100"
+owner = "macOS"
+title = "Search index"
+kind = "system"
+safety = "system"
+what = "Spotlight's index of this drive."
+
+[[rule]]
+id = "mac.temp"
+os = "mac"
+path = "/private/var/folders"
+owner = "macOS"
+title = "Temporary files"
+kind = "system"
+safety = "system"
+what = "Working files of macOS, your apps and command line tools. Agents that clone or build in a temporary folder leave their files here too."
+tip = "macOS clears old files here. A restart helps when it does not."
+
+[[rule]]
+id = "mac.tmp"
+os = "mac"
+path = "/private/tmp"
+owner = "macOS"
+title = "Temporary files (/tmp)"
+kind = "system"
+safety = "system"
+what = "Working files of command line tools and agents. macOS clears them after a restart."
+
+[[rule]]
+id = "mac.var"
+os = "mac"
+path = "/private/var"
+owner = "macOS"
+title = "System databases and logs"
+kind = "system"
+safety = "system"
+what = "Databases, logs and caches that belong to macOS."
+
+[[rule]]
+id = "mac.assets"
+os = "mac"
+path = "/System/Library/AssetsV2"
+owner = "macOS"
+title = "Downloaded system components"
+kind = "system"
+safety = "system"
+what = "Apple Intelligence models, voices, fonts and other parts macOS downloads when it needs them."
+
+[[rule]]
+id = "mac.system"
+os = "mac"
+path = "/System"
+owner = "macOS"
+title = "System files"
+kind = "system"
+safety = "system"
+what = "Files that belong to macOS."
+
+[[rule]]
+id = "mac.usr"
+os = "mac"
+path = "/usr"
+owner = "macOS"
+title = "Command line programs"
+kind = "system"
+safety = "keep"
+what = "Programs that installers put in /usr/local."
+
+[[rule]]
+id = "mac.library"
+os = "mac"
+path = "/Library"
+owner = "macOS"
+title = "Shared app data"
+kind = "system"
+safety = "keep"
+what = "Files that apps and macOS share between all accounts."
+
+[[rule]]
+id = "mac.clt"
+os = "mac"
+path = "/Library/Developer"
+owner = "Xcode"
+title = "Command line tools"
+kind = "app"
+safety = "keep"
+what = "Compilers and tools for the Terminal, and simulator support files."
+
+# ── Windows ──────────────────────────────────────────────────────────────────────────────────
+[[rule]]
+id = "win.temp"
+path = "%LOCALAPPDATA%/Temp/{name}"
+owner = "Windows"
+title = "Temporary files"
+kind = "cache"
+safety = "safe"
+clear = "delete"
+quiet_days = 7
+what = "Working files that programs left behind."
+effect = "Nothing, once the programs that made them have finished."
+
+[[rule]]
+id = "win.crashdumps"
+path = "%LOCALAPPDATA%/CrashDumps"
+owner = "Windows"
+title = "Crash dumps"
+kind = "cache"
+safety = "check"
+clear = "trash"
+what = "Memory snapshots of programs that crashed."
+effect = "Those crashes can no longer be investigated."
+
+[[rule]]
+id = "win.shaders"
+path = "%LOCALAPPDATA%/NVIDIA/DXCache"
+owner = "NVIDIA"
+title = "Shader cache"
+kind = "cache"
+safety = "safe"
+clear = "contents"
+what = "Prepared graphics code for your games."
+effect = "Games may stutter briefly the first time you play them."
+
+[[rule]]
+id = "win.updates"
+path = "%SYSTEMROOT%/SoftwareDistribution/Download"
+owner = "Windows"
+title = "Downloaded updates"
+kind = "system"
+safety = "system"
+what = "Windows updates that were downloaded."
+tip = "Open Settings > System > Storage > Temporary files to clear them."
+
+[[rule]]
+id = "win.winsxs"
+path = "%SYSTEMROOT%/WinSxS"
+owner = "Windows"
+title = "Component store"
+kind = "system"
+safety = "system"
+what = "Every part of Windows, including earlier versions for undoing updates. Never delete it by hand."
+tip = "Open Settings > System > Storage > Temporary files and choose Windows Update Cleanup."
+
+[[rule]]
+id = "win.installer"
+path = "%SYSTEMROOT%/Installer"
+owner = "Windows"
+title = "Installer files"
+kind = "system"
+safety = "system"
+what = "Files Windows needs to update or remove installed programs. Never delete them by hand."
+
+[[rule]]
+id = "win.windows"
+path = "%SYSTEMROOT%"
+owner = "Windows"
+title = "System files"
+kind = "system"
+safety = "system"
+what = "Windows itself."
+
+[[rule]]
+id = "win.old"
+os = "windows"
+path = "/Windows.old"
+owner = "Windows"
+title = "Previous Windows version"
+kind = "system"
+safety = "system"
+what = "Your earlier Windows version, kept so you can go back."
+tip = "Open Settings > System > Storage > Temporary files to remove it."
+
+[[rule]]
+id = "win.setup"
+os = "windows"
+path = "/$Windows.~*"
+owner = "Windows"
+title = "Upgrade files"
+kind = "system"
+safety = "system"
+what = "Files from a Windows upgrade."
+tip = "Open Settings > System > Storage > Temporary files to remove them."
+
+[[rule]]
+id = "win.esd"
+os = "windows"
+path = "/ESD"
+owner = "Windows"
+title = "Windows installation files"
+kind = "download"
+safety = "system"
+what = "Installation files from the Media Creation Tool or a Windows upgrade."
+tip = "Open Settings > System > Storage > Temporary files to remove them."
+
+[[rule]]
+id = "win.hibernate"
+os = "windows"
+path = "/hiberfil.sys"
+file = true
+owner = "Windows"
+title = "Hibernation file"
+kind = "system"
+safety = "system"
+what = "Holds the contents of memory while the computer hibernates, and speeds up startup."
+tip = "`powercfg /h off` removes it, together with hibernation and Fast Startup."
+
+[[rule]]
+id = "win.pagefile"
+os = "windows"
+path = "/pagefile.sys"
+file = true
+owner = "Windows"
+title = "Virtual memory"
+kind = "system"
+safety = "system"
+what = "Windows uses this file when memory runs out."
+
+[[rule]]
+id = "win.recycle"
+os = "windows"
+path = "/$Recycle.Bin"
+owner = "Trash"
+title = "Recycle Bin"
+kind = "trash"
+safety = "keep"
+what = "Files you or your agents threw away. They keep using space until the Recycle Bin is emptied."
+tip = "Empty this drive's Recycle Bin from the Trash tab."
+
+[[rule]]
+id = "win.volumeinfo"
+os = "windows"
+path = "/System Volume Information"
+owner = "Windows"
+title = "Restore points"
+kind = "system"
+safety = "system"
+what = "Restore points and earlier versions of files."
+
+[[rule]]
+id = "win.programdata"
+path = "%PROGRAMDATA%/{app}"
+owner = "{app}"
+title = "Shared app data"
+kind = "app"
+safety = "keep"
+what = "What this program stores for all accounts."
+
+[[rule]]
+id = "win.local"
+path = "%LOCALAPPDATA%/{app}"
+owner = "{app}"
+title = "App data"
+kind = "app"
+safety = "keep"
+what = "What this program stores on this computer: settings, caches and downloads."
+
+[[rule]]
+id = "win.roaming"
+path = "%APPDATA%/{app}"
+owner = "{app}"
+title = "App data"
+kind = "app"
+safety = "keep"
+what = "What this program stores for your account."
+
+[[rule]]
+id = "win.packages"
+path = "%LOCALAPPDATA%/Packages/{app}"
+owner = "{app}"
+title = "Store app data"
+kind = "app"
+safety = "keep"
+what = "The storage of an app from the Microsoft Store. Linux distributions keep their whole disk here."
+
+[[rule]]
+id = "win.program"
+path = "%PROGRAMFILES%/{app}"
+owner = "{app}"
+title = "The program itself"
+kind = "app"
+safety = "keep"
+what = "The installed program."
+tip = "Remove it in Settings > Apps if you no longer use it."
+
+[[rule]]
+id = "win.program.x86"
+path = "%PROGRAMFILES(X86)%/{app}"
+owner = "{app}"
+title = "The program itself"
+kind = "app"
+safety = "keep"
+what = "The installed program."
+tip = "Remove it in Settings > Apps if you no longer use it."
+
+[[rule]]
+id = "win.userprogram"
+path = "%LOCALAPPDATA%/Programs/{app}"
+owner = "{app}"
+title = "The program itself"
+kind = "app"
+safety = "keep"
+what = "A program installed for your account only."
+tip = "Remove it in Settings > Apps if you no longer use it."
+
+[[rule]]
+id = "steam.game"
+folder = "*"
+needs = ["parent:steam-common"]
+owner = "Steam games"
+title = "{name}"
+kind = "game"
+safety = "keep"
+what = "An installed Steam game."
+tip = "Uninstall it in Steam. Saved games usually stay in the Steam cloud."
+
+[[rule]]
+id = "xbox.game"
+os = "windows"
+path = "/XboxGames/{game}"
+owner = "Xbox games"
+title = "{game}"
+kind = "game"
+safety = "keep"
+what = "A game installed through the Xbox app."
+tip = "Uninstall it in the Xbox app or in Settings > Apps."
+
+# ── Everything else ──────────────────────────────────────────────────────────────────────────
+[[rule]]
+id = "folder"
+owner = "Other folders"
+title = "{name}"
+kind = "personal"
+safety = "keep"
+what = "LitterBox does not know this folder. Open it to see what is inside, or ask an agent."
+
+[[rule]]
+id = "root"
+owner = "Other folders"
+title = "Loose files"
+kind = "personal"
+safety = "keep"
+what = "Files and small folders at the top of the drive."

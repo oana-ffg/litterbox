@@ -1,0 +1,99 @@
+//! Hands a question to an AI agent.
+use crate::{
+    human,
+    report::{Explanation, Report},
+    settings::{AskWith, Settings},
+};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+
+const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+const COMPUTER: &str = if cfg!(windows) { "Windows PC" } else { "Mac" };
+
+/// Asks about one folder or file. `cli` is how agents can run LitterBox on this computer.
+pub fn about_path(found: &Explanation, cli: &str) -> String {
+    let Explanation { path, item, .. } = found;
+    let known = if found.is_item && item.rule != "folder" {
+        format!(
+            "LitterBox knows it as \"{}\" ({}): {}",
+            item.title, item.owner, item.what
+        )
+    } else if item.rule != "folder" && item.rule != "root" {
+        format!(
+            "LitterBox does not know this exact folder. It is inside \"{}\" ({}).",
+            item.title, item.owner
+        )
+    } else {
+        "LitterBox does not know what it is.".into()
+    };
+    let size = human(found.size);
+    format!(
+        "What is using {size} in `{path}` on this {COMPUTER}, and can I clear it?\n\n\
+         {known}\n\
+         Start with `{cli} explain \"{path}\" --json` and `{cli} changes --json`. They read a saved scan, so there is no need to run du.\n\n\
+         Only look. Do not delete, move or change anything. Tell me in plain language what it is, what made it, why it is this big, what stops working if it goes, and how to clear it or stop it from growing.\n\n\
+         When you are sure, save the answer so LitterBox can show it: `{cli} note \"{path}\" --title \"...\" --what \"...\" --safety safe|check|keep --by \"your name\"`"
+    )
+}
+
+/// Asks about a whole drive.
+pub fn about_drive(report: &Report, cli: &str) -> String {
+    format!(
+        "What is filling up {} on this {COMPUTER}? {} of {} is free.\n\n\
+         Start with `{cli} report \"{}\" --json`, then `{cli} changes \"{}\" --json` for what grew and `{cli} wins --json` for what can be cleared. They read a saved scan, so there is no need to run du.\n\n\
+         Only look. Do not delete, move or change anything. Show me a table of the biggest items with their size, what they are, whether they are safe to clear, and what grew recently. End with the cleanups you recommend, largest first.",
+        report.name,
+        human(report.free),
+        human(report.total),
+        report.mount,
+        report.mount,
+    )
+}
+
+/// The link that opens a new chat with the prompt filled in. `None` means copy it instead.
+pub fn link(prompt: &str, settings: &Settings) -> Option<String> {
+    let encoded = utf8_percent_encode(prompt, UNRESERVED);
+    match settings.ask_with {
+        AskWith::Copy => None,
+        AskWith::T3 if settings.t3_repository.is_empty() => {
+            Some(format!("t3code://new?prompt={encoded}"))
+        }
+        AskWith::T3 => {
+            let repository = utf8_percent_encode(&settings.t3_repository, UNRESERVED);
+            Some(format!("t3code://new?repo={repository}&prompt={encoded}"))
+        }
+        AskWith::Copilot => Some(format!("ghapp://session/new?prompt={encoded}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_escape_the_prompt() {
+        let mut settings = Settings {
+            ask_with: AskWith::T3,
+            ..Settings::default()
+        };
+        assert_eq!(
+            link("a & b?", &settings).unwrap(),
+            "t3code://new?prompt=a%20%26%20b%3F"
+        );
+        settings.t3_repository = "me/notes".into();
+        assert_eq!(
+            link("x", &settings).unwrap(),
+            "t3code://new?repo=me%2Fnotes&prompt=x"
+        );
+        settings.ask_with = AskWith::Copilot;
+        assert_eq!(
+            link("å", &settings).unwrap(),
+            "ghapp://session/new?prompt=%C3%A5"
+        );
+        settings.ask_with = AskWith::Copy;
+        assert_eq!(link("x", &settings), None);
+    }
+}

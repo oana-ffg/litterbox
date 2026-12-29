@@ -1,0 +1,13 @@
+/target/
+/desktop/node_modules/
+/desktop/dist/
+/desktop/test-results/
+/desktop/src-tauri/gen/
+/desktop/src-tauri/binaries/
+.DS_Store
+*.log
+
+# Signing credentials belong in a secret manager, never in source or artifacts.
+*.p12
+*.p8
+*.key

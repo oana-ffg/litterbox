@@ -1,0 +1,241 @@
+<script lang="ts">
+  import { listen } from "@tauri-apps/api/event";
+  import { onMount } from "svelte";
+  import DriveMeter from "./components/DriveMeter.svelte";
+  import ScanProgress from "./components/ScanProgress.svelte";
+  import { api } from "./lib/api";
+  import { size } from "./lib/format";
+  import { mountOf } from "./lib/model";
+  import { attempt, session, startSession } from "./lib/session.svelte";
+  import Browse from "./views/Browse.svelte";
+  import Changes from "./views/Changes.svelte";
+  import CleanUp from "./views/CleanUp.svelte";
+  import Overview from "./views/Overview.svelte";
+  import Settings from "./views/Settings.svelte";
+
+  type Page = "overview" | "clean" | "changes" | "settings" | "browse";
+  let page = $state<Page>("overview");
+  let mount = $state<string | null>(null);
+  let folder = $state("");
+  let preselect = $state<string[] | null>(null);
+
+  const drives = $derived(session.overview?.drives ?? []);
+  const drive = $derived(drives.find((drive) => drive.mount === mount) ?? drives[0]);
+  const ready = $derived(drives.reduce((total, drive) => total + drive.ready, 0));
+
+  function browse(path: string) {
+    const mounts = drives.map((drive) => drive.mount);
+    mount = mountOf(path, mounts) ?? mount;
+    folder = path;
+    page = "browse";
+  }
+  function show(next: Page) {
+    preselect = null;
+    page = next;
+  }
+  async function takeRequest() {
+    const request = await attempt(api.takeRequest);
+    if (request?.select.length) {
+      preselect = request.select;
+      page = "clean";
+    } else if (request?.browse) {
+      browse(request.browse);
+    }
+  }
+  onMount(() => {
+    const stop = startSession();
+    void takeRequest();
+    const listening = listen("request", takeRequest);
+    return () => {
+      stop();
+      void listening.then((end) => end());
+    };
+  });
+  const PAGES: { id: Page; label: string }[] = [
+    { id: "overview", label: "Overview" },
+    { id: "clean", label: "Clean up" },
+    { id: "changes", label: "What changed" },
+    { id: "settings", label: "Settings" },
+  ];
+</script>
+
+<div class="window">
+  <aside>
+    <nav aria-label="Pages">
+      {#each PAGES as entry (entry.id)}
+        {const current = $derived(
+          page === entry.id || (page === "browse" && entry.id === "overview"),
+        )}
+        <button
+          class={["plain page", { current }]}
+          aria-current={current ? "page" : undefined}
+          onclick={() => show(entry.id)}
+        >
+          {entry.label}
+          {#if entry.id === "clean" && ready > 0}<span class="soft number">{size(ready)}</span>{/if}
+        </button>
+      {/each}
+    </nav>
+    <div class="drives">
+      <h2>Drives</h2>
+      {#each drives as entry (entry.mount)}
+        <button
+          class={[
+            "plain drive",
+            { current: drive?.mount === entry.mount && page !== "clean" && page !== "settings" },
+          ]}
+          onclick={() => {
+            mount = entry.mount;
+            if (page !== "changes") show("overview");
+          }}
+        >
+          <span class="label">
+            <span>{entry.name}</span><span class="soft number">{size(entry.free)} free</span>
+          </span>
+          <DriveMeter drive={entry} warnAt={session.overview?.warn_at ?? [20, 10]} />
+        </button>
+      {/each}
+    </div>
+    <div class="scan"><ScanProgress /></div>
+  </aside>
+
+  <main>
+    {#if session.error}
+      <div class="message bad" role="alert">
+        <span>{session.error}</span>
+        <button class="link" onclick={() => (session.error = "")}>Close</button>
+      </div>
+    {/if}
+    {#each Object.entries(session.overview?.problems ?? {}) as [area, problem] (area)}
+      <div class="message bad" role="alert">
+        <span>{problem}</span>
+        <button class="link" onclick={() => attempt(() => api.dismissProblem(area))}>Close</button>
+      </div>
+    {/each}
+    {#if session.overview && !session.overview.full_access && page !== "settings"}
+      <div class="message">
+        <span>
+          <strong>Give LitterBox Full Disk Access</strong> to see your documents, photos, mail and Trash.
+          Without it, part of your drive stays unexplained.
+        </span>
+        <button onclick={() => attempt(api.openPrivacySettings)}>Open System Settings</button>
+      </div>
+    {/if}
+    {#if page === "settings"}
+      <Settings />
+    {:else if page === "clean"}
+      <CleanUp {preselect} {browse} />
+    {:else if drive}
+      {#if page === "overview"}
+        <Overview {drive} {browse} cleanUp={() => show("clean")} />
+      {:else if page === "changes"}
+        <Changes {drive} {browse} />
+      {:else}
+        <Browse path={folder} {drive} {browse} />
+      {/if}
+    {/if}
+  </main>
+  {#if session.notice}<div class="notice" role="status">{session.notice}</div>{/if}
+</div>
+
+<style>
+  .window {
+    display: grid;
+    grid-template-columns: 224px 1fr;
+    height: 100%;
+    background: var(--page);
+  }
+  aside {
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+    padding: 18px 12px;
+    border-right: 1px solid var(--line);
+    overflow-y: auto;
+  }
+  aside h2 {
+    padding: 0 10px 4px;
+    font-size: 11.5px;
+    color: var(--soft);
+  }
+  nav,
+  .drives {
+    display: grid;
+    gap: 2px;
+  }
+  .page {
+    display: flex;
+    justify-content: space-between;
+    padding: 7px 10px;
+  }
+  .drive {
+    display: grid;
+    gap: 5px;
+    padding: 8px 10px;
+  }
+  .label {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .label span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .current,
+  .current:hover:not(:disabled) {
+    background: var(--accent-soft);
+  }
+  .page.current {
+    font-weight: 600;
+  }
+  .scan {
+    margin-top: auto;
+    padding: 0 10px;
+  }
+  main {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 22px 26px;
+    overflow-y: auto;
+  }
+  main > :global(*) {
+    flex-shrink: 0;
+    width: 100%;
+    max-width: 900px;
+    margin-inline: auto;
+  }
+  .message {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    padding: 10px 14px;
+    border-radius: 9px;
+    border: 1px solid var(--warning);
+    background: var(--surface);
+  }
+  .message span {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  .bad {
+    border-color: var(--critical);
+  }
+  .message button {
+    white-space: nowrap;
+  }
+  .notice {
+    position: fixed;
+    bottom: 22px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 9px 16px;
+    border-radius: 9px;
+    background: var(--text);
+    color: var(--page);
+    box-shadow: 0 6px 24px rgb(0 0 0 / 25%);
+  }
+</style>

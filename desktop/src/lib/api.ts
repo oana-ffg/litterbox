@@ -1,0 +1,194 @@
+// The desktop backend, typed. Sizes are bytes and times are Unix seconds.
+import { invoke } from "@tauri-apps/api/core";
+
+export type Safety = "safe" | "check" | "keep" | "system";
+export type Kind =
+  | "cache"
+  | "build"
+  | "history"
+  | "app"
+  | "download"
+  | "trash"
+  | "system"
+  | "project"
+  | "personal"
+  | "model"
+  | "vm"
+  | "game";
+/** How an item is cleared. A list is a command of the program that owns it. */
+export type Clear = "contents" | "delete" | "trash" | string[];
+
+export interface Reserved {
+  title: string;
+  what: string;
+  size: number;
+}
+export interface Drive {
+  mount: string;
+  name: string;
+  kind: "startup" | "drive" | "backup";
+  total: number;
+  free: number;
+  free_percent: number;
+  watched: boolean;
+  scanned_at: number | null;
+  days_left: number | null;
+  ready: number;
+  trash: number;
+}
+export interface ScanStatus {
+  mount: string;
+  name: string;
+  background: boolean;
+  files: number;
+  bytes: number;
+  expected: number;
+}
+export interface Overview {
+  windows: boolean;
+  full_access: boolean;
+  drives: Drive[];
+  scan: ScanStatus | null;
+  problems: Record<string, string>;
+  warn_at: number[];
+}
+export interface Note {
+  title: string;
+  what: string;
+  safety: Safety | null;
+  by: string;
+  at: number;
+}
+export interface Item {
+  path: string;
+  rule: string;
+  group: string;
+  owner: string;
+  title: string;
+  kind: Kind;
+  safety: Safety;
+  what: string;
+  effect: string | null;
+  tip: string | null;
+  size: number;
+  total: number;
+  freeable: number;
+  modified: number;
+  clear: Clear | null;
+  recent: boolean;
+  suggested: boolean;
+  note: Note | null;
+}
+export interface Win extends Item {
+  mount: string;
+  blocked: string | null;
+}
+export interface Report {
+  mount: string;
+  name: string;
+  total: number;
+  free: number;
+  used: number;
+  scanned_at: number;
+  complete_access: boolean;
+  owners: { name: string; size: number }[];
+  items: Item[];
+  reserved: Reserved[];
+  unexplained: number;
+  unread: { path: string; reason: string }[];
+}
+export interface Entry {
+  name: string;
+  path: string;
+  folder: boolean;
+  size: number;
+  freeable: number;
+  modified: number;
+  title: string | null;
+  safety: Safety | null;
+}
+export interface Explanation {
+  path: string;
+  size: number;
+  freeable: number;
+  modified: number;
+  item: Item;
+  is_item: boolean;
+  note: Note | null;
+  entries: Entry[];
+  smaller: number;
+}
+export interface Change {
+  path: string;
+  owner: string;
+  title: string;
+  before: number;
+  after: number;
+  delta: number;
+  mostly_in: string | null;
+}
+export interface Changes {
+  from: number;
+  to: number;
+  used_delta: number;
+  items: Change[];
+}
+export interface Outcome {
+  path: string;
+  title: string;
+  freed: number;
+  error: string | null;
+}
+export interface Trashed {
+  path: string;
+  name: string;
+  original: string | null;
+  size: number;
+  trashed_at: number;
+}
+export interface DriveTrash {
+  mount: string;
+  name: string;
+  items: Trashed[];
+  error: string | null;
+}
+export interface Settings {
+  warn_at: number[];
+  watch: Record<string, boolean>;
+  schedule: "daily" | "weekly" | "off";
+  ask_with: "copy" | "t3" | "copilot";
+  t3_repository: string;
+  agents_may_clean: boolean;
+}
+export interface Preferences extends Settings {
+  start_at_login: boolean;
+  command: string | null;
+}
+export interface OpenRequest {
+  select: string[];
+  browse: string | null;
+}
+
+export const api = {
+  overview: () => invoke<Overview>("overview"),
+  report: (mount: string) => invoke<Report>("report", { mount }),
+  explain: (path: string) => invoke<Explanation>("explain", { path }),
+  changes: (mount: string, days: number) => invoke<Changes | null>("changes", { mount, days }),
+  wins: () => invoke<Win[]>("wins"),
+  clear: (paths: string[], trash: { mount: string; paths: string[] }[]) =>
+    invoke<Outcome[]>("clear", { paths, trash }),
+  trash: () => invoke<DriveTrash[]>("trash"),
+  startScan: (mount: string) => invoke<void>("start_scan", { mount }),
+  cancelScan: () => invoke<void>("cancel_scan"),
+  preferences: () => invoke<Preferences>("preferences"),
+  saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
+  setStartAtLogin: (enabled: boolean) => invoke<void>("set_start_at_login", { enabled }),
+  installCommand: () => invoke<void>("install_command"),
+  ask: (path: string) => invoke<"copied" | "opened">("ask", { path }),
+  reveal: (path: string) => invoke<void>("reveal", { path }),
+  openPrivacySettings: () => invoke<void>("open_privacy_settings"),
+  takeRequest: () => invoke<OpenRequest | null>("take_request"),
+  openMain: () => invoke<void>("open_main"),
+  resizePanel: (height: number) => invoke<void>("resize_panel", { height }),
+  dismissProblem: (area: string) => invoke<void>("dismiss_problem", { area }),
+};
