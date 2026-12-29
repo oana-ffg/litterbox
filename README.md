@@ -39,7 +39,7 @@ LitterBox has no network access of its own. Scans and notes stay in
 ## Development
 
 ```sh
-cargo test                                     # scanner, catalog, cleaning
+cargo test -p litterbox-core -p litterbox      # scanner, catalog, cleaning
 cd desktop && npm ci && npm run prepare:cli    # the app bundles the command line program
 npm test && npm run test:ui                    # interface, against a made-up computer
 npm run tauri -- build                         # installers

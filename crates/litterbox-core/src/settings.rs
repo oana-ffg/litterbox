@@ -1,7 +1,8 @@
 //! Choices made in the app's settings.
 use crate::{store::Store, volumes::Volume};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 const FILE: &str = "settings.json";
@@ -52,17 +53,59 @@ impl Settings {
     pub fn load(store: &Store) -> Result<Self> {
         store.read(FILE)
     }
-    pub fn save(&self, store: &Store) -> Result<()> {
+    /// Changes only the given settings, so windows with older values cannot undo other choices.
+    /// Drives in `watch` that are not mentioned stay as they are.
+    pub fn change(store: &Store, changes: Map<String, Value>) -> Result<()> {
+        let _lock = store.exclusive()?;
+        let mut all = serde_json::to_value(Self::load(store)?)?;
+        for (name, value) in changes {
+            let setting = all
+                .get_mut(&name)
+                .with_context(|| format!("There is no setting called {name}"))?;
+            match (setting, value) {
+                (Value::Object(old), Value::Object(new)) => old.extend(new),
+                (setting, value) => *setting = value,
+            }
+        }
+        let settings: Self = serde_json::from_value(all).context("This setting is not valid")?;
         anyhow::ensure!(
-            self.warn_at.iter().all(|level| (1..=90).contains(level)),
+            settings
+                .warn_at
+                .iter()
+                .all(|level| (1..=90).contains(level)),
             "Warnings must be between 1% and 90%"
         );
-        store.write(FILE, self)
+        store.write(FILE, &settings)
     }
     pub fn watches(&self, volume: &Volume) -> bool {
         self.watch
             .get(&volume.mount)
             .copied()
             .unwrap_or_else(|| volume.watched_by_default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn changes_only_what_was_changed() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store {
+            folder: temp.path().into(),
+        };
+        let change =
+            |changes: Value| Settings::change(&store, changes.as_object().unwrap().clone());
+        change(json!({ "agents_may_clean": true, "watch": { "/": false } })).unwrap();
+        change(json!({ "agents_may_clean": false })).unwrap();
+        change(json!({ "watch": { "/Volumes/X": true } })).unwrap();
+        assert!(change(json!({ "warn_at": [0] })).is_err());
+        assert!(change(json!({ "typo": 1 })).is_err());
+        let settings = Settings::load(&store).unwrap();
+        assert!(!settings.agents_may_clean);
+        assert_eq!(settings.watch.len(), 2);
+        assert_eq!(settings.warn_at, [20, 10]);
     }
 }

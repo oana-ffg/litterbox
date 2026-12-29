@@ -12,12 +12,12 @@
   $effect(() => {
     void session.version;
     const wanted = path;
-    void attempt(() => api.explain(wanted)).then((answer) => {
+    void attempt(() => api.explain(wanted), "page").then((answer) => {
       if (wanted === path) found = answer ?? null;
     });
   });
   const crumbs = $derived(breadcrumbs(path, drive.mount, drive.name));
-  const largest = $derived(found?.entries[0]?.size ?? 1);
+  const largest = $derived(Math.max(found?.entries[0]?.size ?? 0, 1));
 </script>
 
 <nav aria-label="Folder">

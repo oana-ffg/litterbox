@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import { calls, useDemo, wins } from "./demo";
+import type { Plan } from "../src/lib/api";
+import { calls, change, useDemo, wins } from "./demo";
 
 test("shows what uses the space and explains it", async ({ page }, info) => {
   await useDemo(page);
@@ -38,11 +39,31 @@ test("ticks only what is safe and free to clear, and asks before clearing", asyn
   await page.screenshot({ path: info.outputPath("confirm.png") });
   expect(await calls(page, "clear")).toEqual([]);
   await dialog.getByRole("button", { name: /^Clear/ }).click();
-  await expect(page.getByText("Cleared 31.2 GB.")).toBeVisible();
-  const [request] = (await calls(page, "clear")) as { paths: string[]; trash: unknown }[];
+  await expect(page.getByText("Freed 31.2 GB.")).toBeVisible();
+  await expect(page.getByText("Moved 23.9 GB to the Trash")).toBeVisible();
+  const [{ plans }] = (await calls(page, "clear")) as { plans: Plan[] }[];
   const expected = wins.filter((win) => win.suggested && !win.blocked).map((win) => win.path);
-  expect(request.paths.sort()).toEqual([...expected, "/Users/sam/.codex/archived_sessions"].sort());
-  expect(request.trash).toEqual([{ mount: "/", paths: ["/Users/sam/.Trash/old-build"] }]);
+  const paths = plans.flatMap((plan) => plan.items.map((item) => item.path));
+  expect(paths.sort()).toEqual([...expected, "/Users/sam/.codex/archived_sessions"].sort());
+  expect(plans[0].trash.map((item) => item.path)).toEqual(["/Users/sam/.Trash/old-build"]);
+});
+
+test("forgets a tick when the folder is no longer what was ticked", async ({ page }) => {
+  await useDemo(page);
+  await page.getByRole("button", { name: /^Clean up/ }).click();
+  const cache = page.getByLabel("npm: Download cache");
+  await expect(cache).toBeChecked();
+  const same = wins.map((win) => ({ ...win, freeable: win.freeable / 2 }));
+  await change(page, { wins: same });
+  await expect(page.getByText("3.0 GB", { exact: true })).toBeVisible();
+  await expect(cache).toBeChecked();
+  for (const news of [{ identity: "new" }, { recent: true }]) {
+    await change(page, { wins });
+    await cache.check();
+    const changed = wins.map((win) => (win.owner === "npm" ? { ...win, ...news } : win));
+    await change(page, { wins: changed });
+    await expect(cache).not.toBeChecked();
+  }
 });
 
 test("shows only what an agent picked", async ({ page }) => {
@@ -66,9 +87,7 @@ test("shows changes and saves settings", async ({ page }, info) => {
   await page.screenshot({ path: info.outputPath("changes.png") });
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByLabel("GitHub Copilot app").check();
-  const saved = (await calls(page, "save_settings")) as { settings: Record<string, unknown> }[];
-  expect(saved[0].settings).toMatchObject({ ask_with: "copilot", warn_at: [20, 10] });
-  expect(saved[0].settings).not.toHaveProperty("start_at_login");
+  expect(await calls(page, "change_settings")).toEqual([{ changes: { ask_with: "copilot" } }]);
   await page.screenshot({ path: info.outputPath("settings.png") });
 });
 

@@ -100,12 +100,17 @@
   </aside>
 
   <main>
-    {#if session.error}
+    {#each Object.entries(session.errors) as [area, error] (area)}
       <div class="message bad" role="alert">
-        <span>{session.error}</span>
-        <button class="link" onclick={() => (session.error = "")}>Close</button>
+        <span>{error}</span>
+        <button
+          class="link"
+          onclick={() => delete session.errors[area as keyof typeof session.errors]}
+        >
+          Close
+        </button>
       </div>
-    {/if}
+    {/each}
     {#each Object.entries(session.overview?.problems ?? {}) as [area, problem] (area)}
       <div class="message bad" role="alert">
         <span>{problem}</span>

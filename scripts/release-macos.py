@@ -6,11 +6,13 @@ keeps them in memory. Check that repository out next to this one, or pass --sign
 """
 import argparse
 import importlib.util
-import json
+import os
 from pathlib import Path
+import plistlib
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 BUNDLE_ID = "com.firefungames.litterbox"
@@ -30,6 +32,14 @@ def load_signing(path):
     return module
 
 
+def bundle_version(app):
+    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+    if (info["CFBundleIdentifier"], info["CFBundleShortVersionString"]) != (BUNDLE_ID, version):
+        raise ValueError(f"{app} is not LitterBox {version}")
+    return version
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--signing-module", type=Path, default=SIGNING_MODULE)
@@ -37,16 +47,19 @@ def main():
     args = parser.parse_args()
     signing = load_signing(args.signing_module)
 
-    subprocess.run(["npm", "run", "tauri", "--", "build", "--bundles", "app"], cwd=ROOT / "desktop", check=True)
-    version = json.loads((ROOT / "desktop/package.json").read_text())["version"]
-    app = ROOT / "target/release/bundle/macos/LitterBox.app"
+    # A fixed place, so an older bundle elsewhere is never signed by mistake.
+    target = ROOT / "target"
+    subprocess.run(["npm", "run", "tauri", "--", "build", "--bundles", "app"], cwd=ROOT / "desktop",
+                   env={**os.environ, "CARGO_TARGET_DIR": str(target)}, check=True)
+    app = target / "release/bundle/macos/LitterBox.app"
+    version = bundle_version(app)
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="litterbox-release-") as directory:
         certificate = Path(directory) / "publisher.cer"
-        # Public certificate. The private key never touches the disk unencrypted.
-        certificate.write_bytes(signing.gopass(CERTIFICATE))
+        # Only the public certificate is written to disk. The private key stays in memory.
+        signing.run("gopass", "fscopy", CERTIFICATE, certificate)
         with signing.signing_identity(certificate, SIGNING_KEY) as identity:
             signing.sign(app / "Contents/MacOS/litterbox", "litterbox", TEAM, identity)
             signing.sign(app, BUNDLE_ID, TEAM, identity)
@@ -55,9 +68,15 @@ def main():
     signing.run("ditto", "--norsrc", "--noextattr", "--noacl", "-c", "-k", "--keepParent", app, archive)
     signing.notarize(archive, NOTARY_KEY, output / "notarization.json")
     signing.run("xcrun", "stapler", "staple", app)
-    signing.run("/usr/sbin/spctl", "--assess", "--type", "execute", "--verbose=2", app)
-    # Pack again, now with Apple's ticket inside.
+    # Pack again, now with Apple's ticket inside, and check what people will actually unpack.
     signing.run("ditto", "--norsrc", "--noextattr", "--noacl", "-c", "-k", "--keepParent", app, archive)
+    with tempfile.TemporaryDirectory(prefix="litterbox-check-") as directory:
+        signing.run("ditto", "-x", "-k", archive, directory)
+        unpacked = Path(directory) / app.name
+        bundle_version(unpacked)
+        signing.verify(unpacked, BUNDLE_ID, TEAM)
+        signing.run("xcrun", "stapler", "validate", unpacked)
+        signing.run("/usr/sbin/spctl", "--assess", "--type", "execute", "--verbose=2", unpacked)
     print(f"Signed and notarized: {archive}")
 
 

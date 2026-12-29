@@ -3,10 +3,12 @@ use crate::{
     DAY,
     apps::Apps,
     catalog::{Catalog, Clear, Kind, Match, Rule, Safety},
+    cleanup::may_be_work,
+    identity,
     notes::{self, Note, Notes},
     places::{Places, familiar},
-    scan::{Gap, LargeFile},
-    snapshot::Snapshot,
+    scan::{self, Gap, LargeFile},
+    snapshot::{SMALLEST, Snapshot},
     store::Store,
     volumes::Reserved,
 };
@@ -17,13 +19,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Folders below this size are not worth a line of their own.
-const SMALLEST: u64 = 4 << 20;
-
 /// Something on the drive that LitterBox can explain.
 #[derive(Clone, Debug, Serialize)]
 pub struct Item {
     pub path: String,
+    /// Tells this folder apart from another one that takes its place. Files have none.
+    pub identity: Option<String>,
     pub rule: String,
     /// The title without the name of this particular folder.
     pub group: String,
@@ -50,6 +51,16 @@ pub struct Item {
     pub note: Option<Note>,
     #[serde(skip)]
     pub(crate) dir: Option<u32>,
+}
+impl Item {
+    /// For things LitterBox can explain but not vouch for.
+    fn only_explain(&mut self, reason: &str) {
+        self.safety = Safety::Keep;
+        self.clear = None;
+        self.effect = None;
+        self.suggested = false;
+        self.tip = Some(reason.into());
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -93,6 +104,7 @@ pub struct Knowledge {
 
 impl Knowledge {
     pub fn load(store: &Store) -> Result<Self> {
+        scan::never_download()?;
         let places = Places::current()?;
         Ok(Self {
             catalog: Catalog::load(&places)?,
@@ -147,8 +159,11 @@ impl View {
             snapshot: &snapshot,
             knowledge,
             items: Vec::new(),
+            outer: Vec::new(),
         };
         let owner = builder.classify();
+        builder.protect_work(&owner);
+        builder.protect_contents();
         let (report, order) = finish(&snapshot, builder.items);
         let item_of = owner.into_iter().map(|index| order[index]).collect();
         let tree = &snapshot.tree;
@@ -273,6 +288,8 @@ struct Builder<'a> {
     snapshot: &'a Snapshot,
     knowledge: &'a Knowledge,
     items: Vec<Item>,
+    /// The item around each item, as an index. The first item is around itself.
+    outer: Vec<usize>,
 }
 
 impl Builder<'_> {
@@ -291,7 +308,7 @@ impl Builder<'_> {
         let mut walk = catalog.walk(tree, places, &root);
         let mut item_of: Vec<usize> = Vec::with_capacity(tree.dirs.len());
         let top = walk.root().unwrap_or_else(|| catalog.named("root"));
-        self.add_folder(0, top);
+        self.add_folder(0, top, 0);
         item_of.push(0);
         for dir in 1..tree.dirs.len() as u32 {
             let node = &tree.dirs[dir as usize];
@@ -319,7 +336,7 @@ impl Builder<'_> {
             item_of.push(match found {
                 Some(found) if node.size >= SMALLEST => {
                     self.items[outer].size = self.items[outer].size.saturating_sub(node.size);
-                    self.add_folder(dir, found);
+                    self.add_folder(dir, found, outer);
                     self.items.len() - 1
                 }
                 _ => outer,
@@ -327,15 +344,60 @@ impl Builder<'_> {
         }
         for file in &tree.files {
             if let Some(found) = walk.file(file.dir, &file.name) {
-                let outer = &mut self.items[item_of[file.dir as usize]];
-                outer.size = outer.size.saturating_sub(file.size);
-                self.add_file(file, found);
+                let outer = item_of[file.dir as usize];
+                self.items[outer].size = self.items[outer].size.saturating_sub(file.size);
+                self.add_file(file, found, outer);
             }
         }
         item_of
     }
 
-    fn add_folder(&mut self, dir: u32, found: Match) {
+    /// Leaves out what cleaning would refuse anyway. It looks again, because small folders are
+    /// missing here.
+    fn protect_work(&mut self, item_of: &[usize]) {
+        let tree = &self.snapshot.tree;
+        let catalog = &self.knowledge.catalog;
+        for (dir, item) in item_of.iter().enumerate() {
+            if tree.dirs[dir].markers == 0 {
+                continue;
+            }
+            let mut at = *item;
+            while at != 0 {
+                let item = &mut self.items[at];
+                if !matches!(item.clear, None | Some(Clear::Trash))
+                    && let Some(rule) = catalog.rule(&item.rule)
+                    && may_be_work(rule, tree, dir as u32)
+                {
+                    let place = familiar(&tree.path(dir as u32));
+                    item.only_explain(&format!(
+                        "{} may hold somebody's work, so LitterBox leaves it alone.",
+                        place.display()
+                    ));
+                }
+                at = self.outer[at];
+            }
+        }
+    }
+
+    /// Something that must stay can be inside something that may go.
+    fn protect_contents(&mut self) {
+        for index in 1..self.items.len() {
+            if self.items[index].safety == Safety::Safe {
+                continue;
+            }
+            let mut at = index;
+            while at != 0 {
+                at = self.outer[at];
+                if !matches!(self.items[at].clear, None | Some(Clear::Trash)) {
+                    let reason = format!("{} is inside it.", self.items[index].path);
+                    self.items[at].only_explain(&reason);
+                }
+            }
+        }
+    }
+
+    fn add_folder(&mut self, dir: u32, found: Match, outer: usize) {
+        self.outer.push(outer);
         let node = &self.snapshot.tree.dirs[dir as usize];
         let path = familiar(&self.snapshot.tree.path(dir));
         self.add(
@@ -345,7 +407,8 @@ impl Builder<'_> {
             (node.size, node.freeable, node.modified),
         );
     }
-    fn add_file(&mut self, file: &LargeFile, found: Match) {
+    fn add_file(&mut self, file: &LargeFile, found: Match, outer: usize) {
+        self.outer.push(outer);
         let path = familiar(&self.snapshot.tree.path(file.dir)).join(&*file.name);
         self.add(path, found, None, (file.size, file.freeable, file.modified));
     }
@@ -390,7 +453,10 @@ impl Builder<'_> {
         }
         let recent = is_recent(rule, modified, self.snapshot.finished);
         let path = path.to_string_lossy().into_owned();
+        let tree = &self.snapshot.tree;
         self.items.push(Item {
+            identity: dir
+                .map(|dir| identity::name(&self.snapshot.volume, tree.dirs[dir as usize].file)),
             rule: rule.id.clone(),
             owner: found.fill(&rule.owner),
             title: found.fill(title.as_ref().unwrap_or(&rule.title)),
@@ -412,6 +478,12 @@ impl Builder<'_> {
             path,
             dir,
         });
+        if found.relocated
+            && rule.clear.is_some()
+            && let Some(item) = self.items.last_mut()
+        {
+            item.only_explain("It was moved here from its usual place and replaced by a link. LitterBox leaves it alone, because it cannot tell what else is in it.");
+        }
     }
 }
 
@@ -475,6 +547,7 @@ fn finish(snapshot: &Snapshot, items: Vec<Item>) -> (Report, Vec<usize>) {
             let reason = match dir.gap.as_ref()? {
                 Gap::Denied => "The system does not allow access".into(),
                 Gap::Private => "Needs Full Disk Access".into(),
+                Gap::Elsewhere => return None,
                 Gap::Failed(error) => error.clone(),
             };
             Some(Unread {
@@ -534,10 +607,11 @@ pub(crate) mod tests {
     const NOW: i64 = 1_000 * DAY;
 
     /// Builds a view from `(path below the root, own bytes, markers, age in days)`.
-    pub fn view(root: &str, folders: &[(&str, u64, u8, i64)], knowledge: &Knowledge) -> View {
+    pub fn view(root: &str, folders: &[(&str, u64, u16, i64)], knowledge: &Knowledge) -> View {
         let dir = |parent, name: &str| Dir {
             parent,
             name: name.into(),
+            file: 0,
             size: 0,
             freeable: 0,
             files: 0,
@@ -545,7 +619,7 @@ pub(crate) mod tests {
             markers: 0,
             gap: None,
         };
-        let mut dirs = vec![dir(0, "")];
+        let mut dirs = vec![dir(scan::NONE, "")];
         for (path, size, markers, age) in folders {
             let mut chain = vec![0];
             for name in path.split('/') {
@@ -569,6 +643,7 @@ pub(crate) mod tests {
         }
         let used = dirs[0].size;
         let volume = Volume {
+            id: "disk".into(),
             mount: root.into(),
             name: "Disk".into(),
             kind: VolumeKind::Startup,
@@ -581,7 +656,7 @@ pub(crate) mod tests {
             }],
         };
         let snapshot = serde_json::json!({
-            "version": 1,
+            "version": 2,
             "volume": volume,
             "started": NOW - 30,
             "finished": NOW,
@@ -625,15 +700,24 @@ pub(crate) mod tests {
                     1,
                 ),
                 (
+                    "Users/me/code/odd",
+                    GB,
+                    crate::scan::markers::GIT
+                        | crate::scan::markers::RUSTC
+                        | crate::scan::markers::CACHE_TAG,
+                    30,
+                ),
+                ("Users/me/Library/Caches/pip/http", GB, 0, 0),
+                (
                     "Users/me/code/app/target",
                     9 * GB,
-                    crate::scan::markers::RUSTC,
+                    crate::scan::markers::RUSTC | crate::scan::markers::CACHE_TAG,
                     1,
                 ),
                 (
                     "Users/me/code/old/target",
                     8 * GB,
-                    crate::scan::markers::RUSTC,
+                    crate::scan::markers::RUSTC | crate::scan::markers::CACHE_TAG,
                     30,
                 ),
                 (
@@ -670,6 +754,11 @@ pub(crate) mod tests {
             ("Rust build output: old", true)
         );
         assert_eq!(
+            item("/Users/me/code/odd").safety,
+            Safety::Keep,
+            "a project that is built into its own folder is still a project"
+        );
+        assert_eq!(
             item("/Users/me/Library/Caches/Google/Chrome").rule,
             "chrome.cache"
         );
@@ -685,11 +774,74 @@ pub(crate) mod tests {
         let report = &view.report;
         assert_eq!(
             report.items.iter().map(|item| item.size).sum::<u64>(),
-            56 * GB,
+            58 * GB,
             "items add up"
         );
         assert_eq!(report.unexplained, 2 * GB);
         assert_eq!(report.owners[0].name, "Codex");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn does_not_offer_what_holds_a_repository() {
+        use crate::scan::markers::{BARE_GIT, CARGO, GIT, NODE};
+        let folders = [
+            ("Users/me/.npm/_cacache/content", GB, NODE, 0),
+            ("Users/me/.cargo/registry", GB, GIT, 0),
+            ("Users/me/.cache/uv/project", GB, CARGO | GIT, 0),
+            ("Users/me/Library/Caches/pip/vcs/1f", GB, BARE_GIT, 0),
+        ];
+        let view = view("/", &folders, &mac());
+        let offered = |path: &str| view.item(path).unwrap().suggested;
+        assert!(offered("/Users/me/.npm/_cacache"));
+        for kept in [".cargo/registry", ".cache/uv", "Library/Caches/pip"] {
+            assert!(!offered(&format!("/Users/me/{kept}")), "{kept}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn never_clears_what_a_link_leads_to_or_what_holds_something_else() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(home.join("unrelated")).unwrap();
+        std::fs::create_dir_all(home.join(".npm")).unwrap();
+        std::os::unix::fs::symlink(home.join("unrelated"), home.join(".npm/_cacache")).unwrap();
+        let knowledge = knowledge(Places {
+            home: home.clone(),
+            variables: Vec::new(),
+            windows: false,
+        });
+        let below = home.strip_prefix("/").unwrap().to_str().unwrap();
+        let unrelated = format!("{below}/unrelated");
+        let derived = format!("{below}/Library/Developer/Xcode/DerivedData");
+        let folders = [(unrelated.as_str(), GB, 0, 0), (derived.as_str(), GB, 0, 0)];
+        let view = view("/", &folders, &knowledge);
+        let moved = view.item(home.join("unrelated").to_str().unwrap()).unwrap();
+        assert_eq!((moved.rule.as_str(), moved.suggested), ("npm.cache", false));
+        assert_eq!((moved.safety, &moved.clear), (Safety::Keep, &None));
+
+        let item = |safety, clear| Item {
+            safety,
+            clear,
+            ..moved.clone()
+        };
+        let mut builder = Builder {
+            snapshot: &view.snapshot,
+            knowledge: &knowledge,
+            items: vec![
+                item(Safety::Keep, None),
+                item(Safety::Safe, Some(Clear::Contents)),
+                item(Safety::Safe, Some(Clear::Delete)),
+                item(Safety::Check, Some(Clear::Trash)),
+                item(Safety::Keep, None),
+            ],
+            outer: vec![0, 0, 1, 0, 1],
+        };
+        builder.protect_contents();
+        let clears: Vec<_> = builder.items.iter().map(|item| &item.clear).collect();
+        let (delete, trash) = (Some(Clear::Delete), Some(Clear::Trash));
+        assert_eq!(clears, [&None, &None, &delete, &trash, &None]);
     }
 
     #[test]

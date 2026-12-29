@@ -13,7 +13,7 @@
       changes = null;
       return;
     }
-    void attempt(() => api.changes(wanted.mount, wanted.days)).then((found) => {
+    void attempt(() => api.changes(wanted.mount, wanted.days), "page").then((found) => {
       if (wanted.mount === drive.mount && wanted.days === days) changes = found;
     });
   });

@@ -4,21 +4,22 @@
 
   let preferences = $state<Preferences | null>(null);
   const load = async () => {
-    preferences = (await attempt(api.preferences)) ?? preferences;
+    preferences = (await attempt(api.preferences, "page")) ?? preferences;
   };
   void load();
 
-  async function save(change: Partial<Settings>) {
-    if (!preferences) return;
-    const { start_at_login: _, command: __, ...settings } = { ...preferences, ...change };
-    await attempt(() => api.saveSettings(settings));
-    await load();
+  /** One change at a time, in the order they were made, so an older one never wins. */
+  let saving: Promise<void> = Promise.resolve();
+  function save(change: Partial<Settings> | (() => Partial<Settings>)) {
+    saving = saving.then(async () => {
+      await attempt(() => api.changeSettings(typeof change === "function" ? change() : change));
+      await load();
+    });
   }
-  const watch = (drive: Drive, watched: boolean) =>
-    save({ watch: { ...preferences?.watch, [drive.mount]: watched } });
+  const watch = (drive: Drive, watched: boolean) => save({ watch: { [drive.mount]: watched } });
   const levels = $derived([...(preferences?.warn_at ?? [])].sort((a, b) => b - a));
   const setLevel = (index: number, value: number) =>
-    save({ warn_at: levels.map((level, at) => (at === index ? value : level)) });
+    save(() => ({ warn_at: levels.map((level, at) => (at === index ? value : level)) }));
   const AGENTS = [
     { id: "copy", label: "Copy the question", what: "Paste it into any agent." },
     { id: "t3", label: "T3 Code", what: "Opens a new chat with the question filled in." },

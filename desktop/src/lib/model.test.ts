@@ -7,12 +7,14 @@ import {
   groupWins,
   mountOf,
   outermost,
+  plans,
   selectionTotals,
   usageParts,
 } from "./model";
 
 const win = (path: string, extra: Partial<Win> = {}): Win => ({
   path,
+  identity: `id ${path}`,
   rule: "build.cargo",
   group: "Rust build output",
   owner: "Code projects",
@@ -42,12 +44,32 @@ describe("clean-up list", () => {
       win("/b/target", { freeable: 5e9 }),
       win("/c/target", { recent: true, suggested: false }),
       win("/logs", { rule: "mac.logs", safety: "check", suggested: false, clear: "trash" }),
-      win("/tiny", { freeable: 10 }),
     ]);
     expect(groups.map((group) => [group.section, group.items.length])).toEqual([
       ["ready", 2],
       ["recent", 1],
       ["check", 1],
+    ]);
+  });
+
+  it("sends exactly what was shown, per drive", () => {
+    const old = { name: "x", original: null, size: 1, trashed_at: 7 };
+    expect(
+      plans(
+        [win("/a"), win("/a/target"), win("/Volumes/X/b", { mount: "/Volumes/X", rule: "npm" })],
+        [{ ...old, path: "/T/x", identity: "id x", mount: "/" }],
+      ),
+    ).toEqual([
+      {
+        mount: "/",
+        items: [{ path: "/a", rule: "build.cargo", identity: "id /a", recent: false }],
+        trash: [{ path: "/T/x", identity: "id x" }],
+      },
+      {
+        mount: "/Volumes/X",
+        items: [{ path: "/Volumes/X/b", rule: "npm", identity: "id /Volumes/X/b", recent: false }],
+        trash: [],
+      },
     ]);
   });
 
@@ -87,9 +109,10 @@ it("adds up the usage bar to the used space", () => {
 it("groups the Trash by day", () => {
   const now = new Date(2026, 11, 29, 9);
   const at = (day: number, hour: number) => new Date(2026, 11, day, hour).getTime() / 1000;
-  const items = [at(29, 1), at(28, 23), at(28, 1), at(24, 5), at(1, 0)].map(
+  const items = [at(29, 1), at(28, 23), at(28, 1), at(24, 5), at(1, 0), null].map(
     (trashed_at, index) => ({
       path: `${index}`,
+      identity: `${index}`,
       name: `${index}`,
       original: null,
       size: 1,
@@ -102,6 +125,7 @@ it("groups the Trash by day", () => {
     ["Yesterday", 2],
     ["Last 7 days", 1],
     ["Last 30 days", 1],
+    ["No date", 1],
   ]);
 });
 

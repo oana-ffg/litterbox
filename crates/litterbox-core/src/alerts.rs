@@ -10,16 +10,13 @@ const SAMPLES: &str = "space.json";
 const REARM: f64 = 2.0;
 const KEEP: i64 = 90 * DAY;
 
-/// The lowest level already reported for each drive.
+/// The lowest level already reported for each drive, by its ID.
 pub type Reported = BTreeMap<String, u8>;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Alert {
-    pub mount: String,
-    pub name: String,
+    pub volume: Volume,
     pub level: u8,
-    pub free: u64,
-    pub free_percent: f64,
 }
 
 pub fn reported(store: &Store) -> Result<Reported> {
@@ -35,11 +32,11 @@ pub fn evaluate(reported: &mut Reported, volumes: &[Volume], settings: &Settings
     let mut alerts = Vec::new();
     for volume in volumes {
         if !settings.watches(volume) {
-            reported.remove(&volume.mount);
+            reported.remove(&volume.id);
             continue;
         }
         let free = volume.free_percent();
-        let before = reported.get(&volume.mount).copied();
+        let before = reported.get(&volume.id).copied();
         let reached = settings
             .warn_at
             .iter()
@@ -49,13 +46,10 @@ pub fn evaluate(reported: &mut Reported, volumes: &[Volume], settings: &Settings
         if let Some(level) = reached
             && before.is_none_or(|before| level < before)
         {
-            reported.insert(volume.mount.clone(), level);
+            reported.insert(volume.id.clone(), level);
             alerts.push(Alert {
-                mount: volume.mount.clone(),
-                name: volume.name.clone(),
+                volume: volume.clone(),
                 level,
-                free: volume.free,
-                free_percent: free,
             });
         } else if let Some(before) = before
             && free > f64::from(before) + REARM
@@ -67,8 +61,8 @@ pub fn evaluate(reported: &mut Reported, volumes: &[Volume], settings: &Settings
                 .filter(|level| *level > before && free <= f64::from(*level) + REARM)
                 .min();
             match still {
-                Some(level) => reported.insert(volume.mount.clone(), level),
-                None => reported.remove(&volume.mount),
+                Some(level) => reported.insert(volume.id.clone(), level),
+                None => reported.remove(&volume.id),
             };
         }
     }
@@ -92,7 +86,7 @@ pub fn record(store: &Store, volumes: &[Volume], now: i64) -> Result<()> {
     let mut all = samples(store)?;
     let mut changed = false;
     for volume in volumes {
-        let samples = all.entry(volume.mount.clone()).or_default();
+        let samples = all.entry(volume.id.clone()).or_default();
         if samples.last().is_none_or(|last| now - last.at >= 3600) {
             samples.push(Sample {
                 at: now,
@@ -142,6 +136,7 @@ mod tests {
 
     fn drive(free: u64) -> [Volume; 1] {
         [Volume {
+            id: "disk".into(),
             mount: "/".into(),
             name: "Disk".into(),
             kind: VolumeKind::Startup,

@@ -4,6 +4,7 @@ pub mod apps;
 pub mod catalog;
 pub mod changes;
 pub mod cleanup;
+pub(crate) mod identity;
 pub mod investigate;
 pub mod notes;
 pub mod places;

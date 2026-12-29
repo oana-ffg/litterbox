@@ -1,4 +1,4 @@
-import type { Clear, DriveTrash, Kind, Report, Trashed, Win } from "./api";
+import type { Clear, DriveTrash, Kind, Plan, Report, Trashed, Win } from "./api";
 
 /** The parts of the usage bar, in the order whose colors stay distinguishable side by side. */
 export const PARTS = [
@@ -51,14 +51,10 @@ export interface Group {
 const sum = (items: { freeable: number }[]) =>
   items.reduce((total, item) => total + item.freeable, 0);
 
-/** Folders below this size only add noise to the clean-up list. */
-const SMALLEST = 1_000_000;
-
 /** One line per kind of thing, because there can be hundreds of build folders. */
 export function groupWins(wins: Win[]): Group[] {
   const groups = new Map<string, Group>();
   for (const item of wins) {
-    if (item.freeable < SMALLEST) continue;
     const section = item.recent ? "recent" : item.safety === "safe" ? "ready" : "check";
     // App caches share a rule but belong to different apps.
     const key = `${section} ${item.rule} ${item.owner}`;
@@ -76,6 +72,9 @@ export function groupWins(wins: Win[]): Group[] {
   }
   return [...groups.values()].sort((a, b) => sum(b.items) - sum(a.items));
 }
+
+/** What a tick stands for. It ends when the folder becomes something else or is used again. */
+export const tickOf = ({ identity, rule, recent }: Win) => `${rule} ${recent} ${identity}`;
 
 const inside = (path: string, folder: string) =>
   path.startsWith(folder) && /^[\\/]/.test(path.slice(folder.length));
@@ -106,6 +105,20 @@ export function selectionTotals(items: Win[]) {
   };
 }
 
+/** What to send to the backend for the selection, per drive. */
+export function plans(items: Win[], trash: (Trashed & { mount: string })[]): Plan[] {
+  const drives = new Map<string, Plan>();
+  const drive = (mount: string) => {
+    const plan = drives.get(mount) ?? { mount, items: [], trash: [] };
+    drives.set(mount, plan);
+    return plan;
+  };
+  for (const { mount, path, rule, identity, recent } of outermost(items))
+    drive(mount).items.push({ path, rule, identity, recent });
+  for (const { mount, path, identity } of trash) drive(mount).trash.push({ path, identity });
+  return [...drives.values()];
+}
+
 export interface TrashGroup {
   key: string;
   mount: string;
@@ -119,19 +132,24 @@ const AGES = [
   { label: "Last 30 days", days: 30 },
   { label: "Older than 30 days", days: Infinity },
 ];
+const UNDATED = "No date";
 
 /** Groups the Trash by when things were thrown away, newest first. */
 export function groupTrash(drive: DriveTrash, now = new Date()): TrashGroup[] {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000;
-  const groups = AGES.map(({ label }) => ({
+  const groups = [...AGES.map((age) => age.label), UNDATED].map((label) => ({
     key: `${drive.mount} ${label}`,
     mount: drive.mount,
     label,
     items: [] as Trashed[],
   }));
   for (const item of drive.items) {
-    const days = Math.ceil((today - item.trashed_at) / 86_400);
-    groups[AGES.findIndex((age) => days <= age.days)].items.push(item);
+    const { trashed_at } = item;
+    const group =
+      trashed_at === null
+        ? AGES.length
+        : AGES.findIndex((age) => Math.ceil((today - trashed_at) / 86_400) <= age.days);
+    groups[group].items.push(item);
   }
   return groups.filter((group) => group.items.length > 0);
 }

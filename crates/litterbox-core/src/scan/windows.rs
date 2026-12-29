@@ -1,6 +1,6 @@
 //! Directory listing through `GetFileInformationByHandleEx`, which returns allocated sizes and
 //! file IDs without opening each file, so OneDrive placeholders are never downloaded.
-use super::{Entry, FileEntry, Shared};
+use super::{Contents, Entry, FileEntry, Place, Shared};
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -10,10 +10,11 @@ use std::{
 use windows_sys::Win32::{
     Foundation::ERROR_NO_MORE_FILES,
     Storage::FileSystem::{
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO,
-        FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        FileIdBothDirectoryInfo, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+        FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FileIdBothDirectoryInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
     },
     System::Threading::{
         GetCurrentProcess, PROCESS_MODE_BACKGROUND_BEGIN, PROCESS_MODE_BACKGROUND_END,
@@ -22,6 +23,7 @@ use windows_sys::Win32::{
 };
 
 const BUFFER: usize = 256 * 1024;
+const RECALLED: u32 = FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
 /// Seconds between the Windows (1601) and Unix (1970) epochs.
 const EPOCH_OFFSET: i64 = 11_644_473_600;
 
@@ -40,12 +42,30 @@ fn extended(path: &Path) -> PathBuf {
     full.into()
 }
 
-fn open_directory(path: &Path) -> io::Result<File> {
+/// Opens links themselves, not what they lead to.
+fn open(path: &Path, access: u32) -> io::Result<File> {
     OpenOptions::new()
-        .access_mode(FILE_LIST_DIRECTORY)
+        .access_mode(access)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(extended(path))
+}
+
+pub(super) fn place_of(path: &Path) -> io::Result<Place> {
+    let file = open(path, FILE_READ_ATTRIBUTES)?;
+    // SAFETY: plain data for which zero is valid.
+    let mut found: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is open and `found` is writable.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut found) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Place {
+        device: found.dwVolumeSerialNumber.into(),
+        file: u64::from(found.nFileIndexHigh) << 32 | u64::from(found.nFileIndexLow),
+        links: found.nNumberOfLinks.into(),
+        elsewhere: found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0
+            && found.dwFileAttributes & RECALLED != 0,
+    })
 }
 
 /// Cloud-storage folders are reparse points too, but hold this volume's own files.
@@ -64,7 +84,7 @@ impl Lister {
         _device: u64,
         out: &mut Vec<Entry>,
     ) -> io::Result<()> {
-        let directory = open_directory(path)?;
+        let directory = open(path, FILE_LIST_DIRECTORY)?;
         loop {
             // SAFETY: the buffer is writable for BUFFER bytes and outlives the call.
             let listed = unsafe {
@@ -121,19 +141,28 @@ fn entry(info: &FILE_ID_BOTH_DIR_INFO, name: Box<str>) -> Entry {
         // For reparse points this field holds the reparse tag. Junctions and mounted volumes
         // would count files that belong elsewhere.
         let foreign = has(FILE_ATTRIBUTE_REPARSE_POINT) && !is_cloud_tag(info.EaSize);
+        let contents = if foreign {
+            Contents::Link
+        } else if has(RECALLED) {
+            // Listing it would download the list.
+            Contents::Elsewhere
+        } else {
+            Contents::Here
+        };
         return Entry::Directory {
             name,
-            enter: !foreign && !has(FILE_ATTRIBUTE_RECALL_ON_OPEN),
+            contents,
+            file: info.FileId as u64,
         };
     }
     let allocated = info.AllocationSize.max(0) as u64;
     // Listings do not say whether a file has other hard links, so every file carries its ID and
     // the shared-block pass finds the pairs. Unknown membership counts as complete.
     let shared = (allocated > 0).then_some(Shared {
-        group: info.FileId as u64,
-        clone: false,
-        members: 0,
-        private: 0,
+        inode: info.FileId as u64,
+        links: 0,
+        private: allocated,
+        clone: None,
     });
     Entry::File(FileEntry {
         name,
@@ -143,7 +172,12 @@ fn entry(info: &FILE_ID_BOTH_DIR_INFO, name: Box<str>) -> Entry {
     })
 }
 
-pub(super) fn prepare_process(background: bool) -> io::Result<()> {
+/// The folders that would download something are skipped while listing.
+pub(super) fn never_download() -> io::Result<()> {
+    Ok(())
+}
+
+pub(super) fn set_priority(background: bool) -> io::Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
     // Windows rejects entering or leaving background mode twice.
     static BACKGROUND: AtomicBool = AtomicBool::new(false);

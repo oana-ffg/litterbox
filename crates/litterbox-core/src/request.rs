@@ -15,11 +15,13 @@ pub struct OpenRequest {
 }
 
 pub fn send(store: &Store, request: &OpenRequest) -> Result<()> {
+    let _lock = store.exclusive()?;
     store.write(FILE, request)
 }
 
 /// Returns the pending request once.
 pub fn take(store: &Store) -> Result<Option<OpenRequest>> {
+    let _lock = store.exclusive()?;
     let path = store.path(FILE);
     let request = store.read(FILE)?;
     match std::fs::remove_file(&path) {

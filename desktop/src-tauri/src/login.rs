@@ -35,11 +35,12 @@ mod platform {
     }
     pub fn set(app: &AppHandle, enabled: bool) -> Result<()> {
         let launch = app.autolaunch();
-        Ok(if enabled {
-            launch.enable()?
+        let result = if enabled {
+            launch.enable()
         } else {
-            launch.disable()?
-        })
+            launch.disable()
+        };
+        Ok(result?)
     }
 }
 pub use platform::{enabled, set};

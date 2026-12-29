@@ -14,6 +14,7 @@ const win = (
   extra: Partial<Win> = {},
 ): Win => ({
   path,
+  identity: `disk:${path}`,
   rule: group,
   group,
   owner,
@@ -153,6 +154,7 @@ const trash: DriveTrash[] = [
       { path: "/Users/sam/.Trash/old-build", name: "old-build", days: 12, gigabytes: 8.3 },
     ].map(({ path, name, days, gigabytes }) => ({
       path,
+      identity: `disk:${path}`,
       name,
       original: null,
       size: gigabytes * GB,
@@ -227,18 +229,32 @@ export async function useDemo(page: Page, label = "main", answers: Record<string
     explain: explanation,
     take_request: null,
     ask: "copied",
-    clear: [{ path: wins[0].path, title: "Code projects", freed: 31.2 * GB, error: null }],
+    clear: [
+      { path: wins[0].path, title: "Code projects", freed: 31.2 * GB, trashed: 0, error: null },
+      { path: "/x", title: "Codex", freed: 0, trashed: 23.9 * GB, error: null },
+    ],
     ...answers,
   };
   await page.addInitScript(
     ([answers, label]) => {
       const calls: { command: string; input: unknown }[] = [];
+      const listeners: ((event: unknown) => void)[] = [];
+      const changed = (newAnswers: Record<string, unknown>) => {
+        Object.assign(answers, newAnswers);
+        for (const listener of listeners) listener({ event: "changed", payload: null });
+      };
       Object.assign(window, {
         calls,
+        changed,
         __TAURI_INTERNALS__: {
           metadata: { currentWindow: { label }, currentWebview: { label, windowLabel: label } },
-          transformCallback: () => 0,
+          transformCallback: (callback: (event: unknown) => void) => callback,
           invoke: async (command: string, input: unknown) => {
+            if (command === "plugin:event|listen") {
+              const { event, handler } = input as { event: string; handler: () => void };
+              if (event === "changed") listeners.push(handler);
+              return 0;
+            }
             calls.push({ command, input });
             const answer = (answers as Record<string, unknown>)[command];
             if (answer && typeof answer === "object" && "fails" in answer) throw answer.fails;
@@ -252,6 +268,13 @@ export async function useDemo(page: Page, label = "main", answers: Record<string
   );
   await page.goto("/");
 }
+
+/** Changes what the app answers and tells the windows about it, as a scan would. */
+export const change = (page: Page, answers: Record<string, unknown>) =>
+  page.evaluate(
+    (answers) => (window as unknown as { changed: (answers: unknown) => void }).changed(answers),
+    answers,
+  );
 
 export const calls = (page: Page, command: string) =>
   page.evaluate(

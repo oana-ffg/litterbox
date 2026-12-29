@@ -23,18 +23,23 @@ mod platform;
 
 /// Files at least this large are kept individually; smaller ones only count towards their folder.
 pub const LARGE_FILE: u64 = 16 << 20;
-const NONE: u32 = u32::MAX;
+pub(crate) const NONE: u32 = u32::MAX;
 
-/// Blocks this file shares with other files on the volume.
+/// A file whose blocks may also belong to other names or files on the volume.
 #[derive(Clone, Copy)]
 struct Shared {
-    /// Hard-link inode or APFS clone ID.
-    group: u64,
-    clone: bool,
-    /// How many files the file system says belong to the group; 0 when unknown.
-    members: u32,
-    /// Bytes only this file uses.
+    inode: u64,
+    /// How many names (hard links) the file has; 0 when unknown.
+    links: u32,
+    /// Bytes no other file uses.
     private: u64,
+    clone: Option<Clones>,
+}
+/// Files that APFS copied without copying their blocks.
+#[derive(Clone, Copy)]
+struct Clones {
+    id: u64,
+    members: u32,
 }
 struct FileEntry {
     name: Box<str>,
@@ -43,8 +48,37 @@ struct FileEntry {
     shared: Option<Shared>,
 }
 enum Entry {
-    Directory { name: Box<str>, enter: bool },
+    Directory {
+        name: Box<str>,
+        contents: Contents,
+        file: u64,
+    },
     File(FileEntry),
+}
+
+/// Where the file system keeps something, whatever its name.
+#[derive(Clone, Copy)]
+pub(crate) struct Place {
+    pub device: u64,
+    /// The file system's number for a file or folder.
+    pub file: u64,
+    pub links: u64,
+    /// A folder whose contents are only in the cloud.
+    pub elsewhere: bool,
+}
+/// Does not follow links.
+pub(crate) fn place_of(path: &Path) -> io::Result<Place> {
+    platform::place_of(path)
+}
+
+/// Where a folder's contents are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Contents {
+    Here,
+    /// On another drive, or not downloaded.
+    Elsewhere,
+    /// The entry is a Windows link to another folder. Deleting it does not touch that folder.
+    Link,
 }
 
 /// Why a folder's contents are missing from the totals.
@@ -54,6 +88,8 @@ pub enum Gap {
     Denied,
     /// Skipped on purpose to avoid a privacy prompt.
     Private,
+    /// They are on another drive, or only in the cloud.
+    Elsewhere,
     Failed(String),
 }
 
@@ -61,6 +97,8 @@ pub enum Gap {
 pub struct Dir {
     pub parent: u32,
     pub name: Box<str>,
+    /// The file system's number for this folder. Another folder with the same path has another.
+    pub file: u64,
     /// Bytes in this whole subtree, with shared blocks counted once on the volume.
     pub size: u64,
     /// Bytes that deleting this subtree would free.
@@ -69,7 +107,7 @@ pub struct Dir {
     /// Newest file modification time in this subtree, in Unix seconds.
     pub modified: i64,
     /// Entry names that identify project folders; see [`markers`].
-    pub markers: u8,
+    pub markers: u16,
     pub gap: Option<Gap>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -83,27 +121,107 @@ pub struct LargeFile {
 
 /// Names whose presence tells what a folder is.
 pub mod markers {
-    pub const GIT: u8 = 1;
-    pub const CARGO: u8 = 1 << 1;
-    pub const NODE: u8 = 1 << 2;
-    pub const VENV: u8 = 1 << 3;
-    pub const CACHE_TAG: u8 = 1 << 4;
-    pub const DOTNET: u8 = 1 << 5;
-    pub const RUSTC: u8 = 1 << 6;
-    pub const SWIFT: u8 = 1 << 7;
+    pub const GIT: u16 = 1;
+    pub const CARGO: u16 = 1 << 1;
+    pub const NODE: u16 = 1 << 2;
+    pub const VENV: u16 = 1 << 3;
+    pub const CACHE_TAG: u16 = 1 << 4;
+    pub const DOTNET: u16 = 1 << 5;
+    pub const RUSTC: u16 = 1 << 6;
+    pub const SWIFT: u16 = 1 << 7;
+    /// Files that package managers leave in the `node_modules` they made.
+    pub const NODE_INSTALLED: u16 = 1 << 8;
+    /// Written by .NET into its own `obj` folder.
+    pub const DOTNET_ASSETS: u16 = 1 << 9;
+    /// Files that other kinds of projects start with.
+    pub const OTHER_PROJECT: u16 = 1 << 10;
+    /// Repositories of other version control programs than Git.
+    pub const OTHER_REPOSITORY: u16 = 1 << 11;
+    /// All three together are a Git repository without a working copy.
+    pub const BARE_GIT: u16 = 0b111 << 12;
+    const BARE_GIT_PARTS: [(&str, bool, u16); 3] = [
+        ("HEAD", false, 1 << 12),
+        ("objects", true, 1 << 13),
+        ("refs", true, 1 << 14),
+    ];
+    pub const REPOSITORY: u16 = GIT | OTHER_REPOSITORY;
+    pub fn is_repository(found: u16) -> bool {
+        found & REPOSITORY != 0 || found & BARE_GIT == BARE_GIT
+    }
+    /// Someone's work, never just build output.
+    pub const PROJECT: u16 = REPOSITORY | CARGO | NODE | DOTNET | SWIFT | OTHER_PROJECT;
 
-    pub(super) fn of(name: &str) -> u8 {
+    const PROJECT_FILES: [&str; 16] = [
+        "pyproject.toml",
+        "setup.py",
+        "CMakeLists.txt",
+        "go.mod",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "composer.json",
+        "Gemfile",
+        "pubspec.yaml",
+        "mix.exs",
+        "deno.json",
+        "deno.jsonc",
+        "build.zig",
+        "meson.build",
+        "stack.yaml",
+    ];
+    const PROJECT_ENDINGS: [&str; 5] = ["vbproj", "vcxproj", "sln", "slnx", "xcodeproj"];
+
+    pub(super) fn of(name: &str, directory: bool) -> u16 {
+        // Tools find projects whatever their case, because most drives ignore it.
+        let is = |other: &str| name.eq_ignore_ascii_case(other);
+        let ending = name.rsplit_once('.').map_or("", |(_, ending)| ending);
+        let ends = |endings: &[&str]| endings.iter().any(|end| ending.eq_ignore_ascii_case(end));
+        // A folder in a repository, a file in a worktree or submodule.
+        if is(".git") {
+            return GIT;
+        }
+        if ends(&PROJECT_ENDINGS) {
+            return OTHER_PROJECT;
+        }
+        if [".hg", ".svn", ".jj"].into_iter().any(is) {
+            return OTHER_REPOSITORY;
+        }
+        for (part, folder, marker) in BARE_GIT_PARTS {
+            if folder == directory && is(part) {
+                return marker;
+            }
+        }
+        if directory {
+            return 0;
+        }
         match name {
-            ".git" => GIT,
-            "Cargo.toml" => CARGO,
-            "package.json" => NODE,
             "pyvenv.cfg" => VENV,
             "CACHEDIR.TAG" => CACHE_TAG,
             ".rustc_info.json" => RUSTC,
-            "Package.swift" => SWIFT,
-            _ if name.ends_with(".csproj") || name.ends_with(".fsproj") => DOTNET,
+            ".package-lock.json" | ".modules.yaml" | ".yarn-integrity" | ".yarn-state.yml" => {
+                NODE_INSTALLED
+            }
+            "project.assets.json" => DOTNET_ASSETS,
+            _ if is("Cargo.toml") => CARGO,
+            _ if is("package.json") => NODE,
+            _ if is("Package.swift") => SWIFT,
+            _ if ends(&["csproj", "fsproj"]) => DOTNET,
+            _ if PROJECT_FILES.iter().any(|file| is(file)) => OTHER_PROJECT,
             _ => 0,
         }
+    }
+
+    /// The markers in a folder as it is now.
+    pub fn within(folder: &std::path::Path) -> std::io::Result<u16> {
+        let mut found = 0;
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            found |= of(
+                &entry.file_name().to_string_lossy(),
+                entry.file_type()?.is_dir(),
+            );
+        }
+        Ok(found)
     }
 }
 
@@ -124,7 +242,7 @@ pub struct Progress {
 
 pub struct Options<'a> {
     pub root: &'a Path,
-    /// Uses fewer threads and low-priority disk access.
+    /// Uses fewer threads, and on Windows also low-priority disk access.
     pub background: bool,
     /// Absolute paths that are recorded as [`Gap::Private`] instead of being opened.
     pub private: &'a [PathBuf],
@@ -157,8 +275,17 @@ struct Walk<'a> {
     workers: Vec<Mutex<Worker>>,
 }
 
+/// Reading files must never download them from the cloud. Holds for the whole process.
+pub fn never_download() -> Result<()> {
+    platform::never_download().context("Cannot turn off downloads from the cloud")
+}
+
 pub fn scan(options: &Options, progress: &Progress) -> Result<Tree> {
-    platform::prepare_process(options.background).context("Cannot set the scan's disk priority")?;
+    never_download()?;
+    // Not on macOS: its lower disk priorities stop almost completely while anything else uses the
+    // drive (2 instead of 1,000 folders per second), so a scan would not end.
+    #[cfg(windows)]
+    platform::set_priority(options.background).context("Cannot set the scan's disk priority")?;
     let cores = std::thread::available_parallelism().map_or(4, usize::from);
     let threads = if options.background {
         2
@@ -169,10 +296,11 @@ pub fn scan(options: &Options, progress: &Progress) -> Result<Tree> {
         .num_threads(threads)
         .thread_name(|index| format!("scan-{index}"))
         .build()?;
+    let place = place_of(options.root)
+        .with_context(|| format!("Cannot read {}", options.root.display()))?;
     let walk = Walk {
         options,
-        device: device_of(options.root)
-            .with_context(|| format!("Cannot read {}", options.root.display()))?,
+        device: place.device,
         next: AtomicU32::new(1),
         progress,
         workers: (0..threads)
@@ -185,8 +313,13 @@ pub fn scan(options: &Options, progress: &Progress) -> Result<Tree> {
             })
             .collect(),
     };
+    let contents = if place.elsewhere {
+        Contents::Elsewhere
+    } else {
+        Contents::Here
+    };
     let root = options.root.to_path_buf();
-    pool.scope(|scope| walk.visit(scope, 0, NONE, "".into(), root));
+    pool.scope(|scope| walk.visit(scope, 0, NONE, ("".into(), contents, place.file), root));
     anyhow::ensure!(
         !progress.cancelled.load(Ordering::Relaxed),
         "Scan cancelled"
@@ -208,24 +341,13 @@ pub fn scan(options: &Options, progress: &Progress) -> Result<Tree> {
     Ok(tree)
 }
 
-#[cfg(unix)]
-fn device_of(path: &Path) -> io::Result<u64> {
-    use std::os::unix::fs::MetadataExt;
-    Ok(std::fs::symlink_metadata(path)?.dev())
-}
-#[cfg(windows)]
-fn device_of(path: &Path) -> io::Result<u64> {
-    // Reparse points mark every volume boundary on Windows, so only existence matters here.
-    std::fs::symlink_metadata(path).map(|_| 0)
-}
-
 impl<'a> Walk<'a> {
     fn visit<'s>(
         &'s self,
         scope: &rayon::Scope<'s>,
         id: u32,
         parent: u32,
-        name: Box<str>,
+        (name, contents, file): (Box<str>, Contents, u64),
         path: PathBuf,
     ) where
         'a: 's,
@@ -236,6 +358,7 @@ impl<'a> Walk<'a> {
         let mut dir = Dir {
             parent,
             name,
+            file,
             size: 0,
             freeable: 0,
             files: 0,
@@ -254,7 +377,9 @@ impl<'a> Walk<'a> {
                 output,
             } = &mut *worker;
             entries.clear();
-            if self.options.private.contains(&path) {
+            if contents == Contents::Elsewhere {
+                dir.gap = Some(Gap::Elsewhere);
+            } else if self.options.private.contains(&path) {
                 dir.gap = Some(Gap::Private);
             } else if let Err(error) = lister.list(&path, self.device, entries) {
                 dir.gap = match error.kind() {
@@ -267,27 +392,38 @@ impl<'a> Walk<'a> {
                 if extra.parent() == Some(&path)
                     && dir.gap.is_some()
                     && let Some(name) = extra.file_name()
+                    && let Ok(place) = place_of(extra)
                 {
                     entries.push(Entry::Directory {
                         name: name.to_string_lossy().into(),
-                        enter: true,
+                        contents: Contents::Here,
+                        file: place.file,
                     });
                 }
             }
             for entry in entries.drain(..) {
                 match entry {
-                    Entry::Directory { name, enter } => {
-                        dir.markers |= markers::of(&name);
-                        if enter {
-                            children.push(name);
+                    Entry::Directory {
+                        name,
+                        contents,
+                        file,
+                    } => {
+                        dir.markers |= markers::of(&name, true);
+                        if contents != Contents::Link {
+                            children.push((name, contents, file));
                         }
                     }
                     Entry::File(file) => {
-                        dir.markers |= markers::of(&file.name);
+                        dir.markers |= markers::of(&file.name, false);
                         dir.files += 1;
                         dir.size += file.allocated;
                         dir.modified = dir.modified.max(file.modified);
-                        let private = file.shared.map_or(file.allocated, |shared| shared.private);
+                        // What several names share is added once all of them are known.
+                        let private = match file.shared {
+                            None => file.allocated,
+                            Some(shared) if shared.links == 1 => shared.private,
+                            Some(_) => 0,
+                        };
                         dir.freeable += private;
                         let mut large = NONE;
                         if file.allocated >= LARGE_FILE {
@@ -318,9 +454,9 @@ impl<'a> Walk<'a> {
         let first = self
             .next
             .fetch_add(children.len() as u32, Ordering::Relaxed);
-        for (offset, name) in children.into_iter().enumerate() {
-            let child = path.join(&*name);
-            scope.spawn(move |scope| self.visit(scope, first + offset as u32, id, name, child));
+        for (offset, entry) in children.into_iter().enumerate() {
+            let child = path.join(&*entry.0);
+            scope.spawn(move |scope| self.visit(scope, first + offset as u32, id, entry, child));
         }
     }
 }
@@ -359,58 +495,100 @@ fn assemble(root: PathBuf, outputs: Vec<Output>) -> Tree {
     tree
 }
 
-/// Attributes each group of shared blocks to its shallowest file, and makes the blocks freeable
-/// from the deepest folder that contains every file in the group.
+/// One file, whatever the number of its names.
+struct Shareholder {
+    /// Where its size is counted.
+    dir: u32,
+    large: u32,
+    /// The deepest folder that holds all its names.
+    common: u32,
+    /// Bytes it shares with its clones.
+    blocks: u64,
+    /// Whether every name of the file is in the scan.
+    complete: bool,
+}
+
+/// Counts shared blocks at the shallowest file that uses them, and makes them freeable from the
+/// deepest folder that contains every file that does.
 fn count_shared_once(tree: &mut Tree, shared: Vec<SharedFile>) {
     let mut depth = vec![0u32; tree.dirs.len()];
     for index in 1..tree.dirs.len() {
         depth[index] = depth[tree.dirs[index].parent as usize] + 1;
     }
-    let mut groups: HashMap<(bool, u64), Vec<SharedFile>> = HashMap::new();
-    for file in shared {
-        groups
-            .entry((file.shared.clone, file.shared.group))
-            .or_default()
-            .push(file);
-    }
-    for files in groups.into_values() {
-        let common = files.iter().map(|file| file.dir).reduce(|mut a, mut b| {
-            while a != b {
-                if depth[a as usize] >= depth[b as usize] {
-                    a = tree.dirs[a as usize].parent;
-                } else {
-                    b = tree.dirs[b as usize].parent;
-                }
-            }
-            a
-        });
-        let Some(owner) = files
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, file)| (depth[file.dir as usize], tree.path(file.dir)))
-            .map(|(index, _)| index)
-        else {
-            continue;
-        };
-        for (index, file) in files.iter().enumerate() {
-            if index == owner {
-                continue;
-            }
-            let duplicate = file.allocated - file.shared.private.min(file.allocated);
-            tree.dirs[file.dir as usize].size -= duplicate;
-            if file.large != NONE {
-                tree.files[file.large as usize].size -= duplicate;
+    let common = |tree: &Tree, mut a: u32, mut b: u32| {
+        while a != b {
+            if depth[a as usize] >= depth[b as usize] {
+                a = tree.dirs[a as usize].parent;
+            } else {
+                b = tree.dirs[b as usize].parent;
             }
         }
-        let complete = files.len() >= files[0].shared.members as usize;
-        let blocks =
-            files[owner].allocated - files[owner].shared.private.min(files[owner].allocated);
-        if let (true, Some(common)) = (complete, common) {
-            tree.dirs[common as usize].freeable += blocks;
-            if let [only] = files.as_slice()
+        a
+    };
+    let shallowest_first =
+        |tree: &Tree, dir: u32| (depth[dir as usize], tree.path(dir).into_os_string());
+    let uncount = |tree: &mut Tree, dir: u32, large: u32, bytes: u64| {
+        tree.dirs[dir as usize].size -= bytes;
+        if large != NONE {
+            tree.files[large as usize].size -= bytes;
+        }
+    };
+
+    let mut names: HashMap<u64, Vec<SharedFile>> = HashMap::new();
+    for file in shared {
+        names.entry(file.shared.inode).or_default().push(file);
+    }
+    let mut clones: HashMap<u64, (u32, Vec<Shareholder>)> = HashMap::new();
+    for mut files in names.into_values() {
+        if files.len() > 1 {
+            files.sort_by_cached_key(|file| shallowest_first(tree, file.dir));
+        }
+        let SharedFile {
+            dir,
+            large,
+            allocated,
+            shared,
+        } = files[0];
+        let mut holder = Shareholder {
+            dir,
+            large,
+            common: dir,
+            blocks: allocated - shared.private.min(allocated),
+            complete: files.len() >= shared.links as usize,
+        };
+        for file in &files[1..] {
+            uncount(tree, file.dir, file.large, file.allocated);
+            holder.common = common(tree, holder.common, file.dir);
+        }
+        if shared.links != 1 && holder.complete {
+            tree.dirs[holder.common as usize].freeable += shared.private;
+            if files.len() == 1 && large != NONE {
+                tree.files[large as usize].freeable += shared.private;
+            }
+        }
+        if let Some(Clones { id, members }) = shared.clone {
+            clones
+                .entry(id)
+                .or_insert((members, Vec::new()))
+                .1
+                .push(holder);
+        }
+    }
+    for (members, mut holders) in clones.into_values() {
+        if holders.len() > 1 {
+            holders.sort_by_cached_key(|holder| shallowest_first(tree, holder.dir));
+        }
+        let mut together = holders[0].common;
+        for holder in &holders[1..] {
+            uncount(tree, holder.dir, holder.large, holder.blocks);
+            together = common(tree, together, holder.common);
+        }
+        if holders.len() >= members as usize && holders.iter().all(|holder| holder.complete) {
+            tree.dirs[together as usize].freeable += holders[0].blocks;
+            if let [only] = holders.as_slice()
                 && only.large != NONE
             {
-                tree.files[only.large as usize].freeable += blocks;
+                tree.files[only.large as usize].freeable += only.blocks;
             }
         }
     }
@@ -429,12 +607,15 @@ impl Tree {
         path
     }
 
-    /// Drops folders smaller than `smallest`, which stay part of their parent's size.
+    /// Drops folders smaller than `smallest`, which stay part of their parent's size. Repositories
+    /// stay, because nothing around them can be cleared.
     pub fn prune(self, smallest: u64) -> Tree {
         let mut keep: Vec<bool> = self
             .dirs
             .iter()
-            .map(|dir| dir.size >= smallest || dir.gap.is_some())
+            .map(|dir| {
+                dir.size >= smallest || dir.gap.is_some() || markers::is_repository(dir.markers)
+            })
             .collect();
         keep[0] = true;
         for index in (1..keep.len()).rev() {
@@ -513,12 +694,17 @@ mod tests {
         write(&temp.path().join("app/Cargo.toml"), 0);
         write(&temp.path().join("app/target/deep/lib.rlib"), 20);
         write(&temp.path().join("app/target/.rustc_info.json"), 0);
+        write(&temp.path().join("app/package.json/file"), 0);
         write(&temp.path().join("other.bin"), 3);
         let tree = scan_all(temp.path());
         assert_eq!(megabytes(tree.dirs[0].size), 23);
         assert_eq!(megabytes(child(&tree, "target").freeable), 20);
-        assert_eq!(tree.dirs[0].files, 4);
-        assert_eq!(child(&tree, "app").markers, markers::CARGO);
+        assert_eq!(tree.dirs[0].files, 5);
+        assert_eq!(
+            child(&tree, "app").markers,
+            markers::CARGO,
+            "a folder called package.json means nothing"
+        );
         assert_eq!(child(&tree, "target").markers, markers::RUSTC);
         assert_eq!(tree.files.len(), 1);
         assert_eq!(
@@ -561,6 +747,21 @@ mod tests {
         assert_eq!(megabytes(child(&tree, "b").freeable), 0);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn counts_a_hard_link_to_a_clone_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = |name: &str| temp.path().join(name);
+        write(&path("a/file"), 4);
+        fs::create_dir(path("b")).unwrap();
+        fs::copy(path("a/file"), path("b/clone")).unwrap();
+        fs::hard_link(path("b/clone"), path("b/link")).unwrap();
+        let tree = scan_all(temp.path());
+        assert_eq!(megabytes(tree.dirs[0].size), 4);
+        assert_eq!(megabytes(tree.dirs[0].freeable), 4);
+        assert_eq!(megabytes(child(&tree, "b").freeable), 0);
+    }
+
     #[cfg(unix)]
     #[test]
     fn stays_out_of_links_and_reports_locked_folders() {
@@ -582,9 +783,11 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         write(&temp.path().join("big/inner/file"), 20);
         write(&temp.path().join("small/file"), 1);
+        write(&temp.path().join("cache/repository/.git/HEAD"), 1);
         let tree = scan_all(temp.path()).prune(4 * MB);
-        assert_eq!(megabytes(tree.dirs[0].size), 21);
+        assert_eq!(megabytes(tree.dirs[0].size), 22);
         assert!(tree.dirs.iter().all(|dir| *dir.name != *"small"));
+        assert_eq!(child(&tree, "repository").markers, markers::GIT);
         assert_eq!(
             tree.path(tree.files[0].dir),
             temp.path().join("big").join("inner")

@@ -39,4 +39,4 @@ open = "5"
 [target.'cfg(windows)'.dependencies]
 open = { version = "5", features = ["shellexecute-on-windows"] }
 tauri-plugin-autostart = "2"
-tauri-plugin-notification = "2"
+tauri-winrt-notification = "0.8"

@@ -17,12 +17,13 @@ use litterbox_core::{
     volumes::{self, Volume},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -68,14 +69,14 @@ pub async fn overview(app: AppHandle) -> Answer<Overview> {
         let floor = settings.warn_at.iter().min().copied().unwrap_or(10);
         let mut drives = Vec::new();
         for volume in volumes::list()? {
-            let explained = state.explained(&volume.mount)?;
+            let explained = state.explained(&volume)?;
             let items = explained
                 .as_ref()
                 .map_or(&[][..], |explained| &explained.view.report.items);
             let sum = |keep: &dyn Fn(&&Item) -> bool| {
                 items.iter().filter(keep).map(|item| item.freeable).sum()
             };
-            let history = samples.get(&volume.mount).map_or(&[][..], Vec::as_slice);
+            let history = samples.get(&volume.id).map_or(&[][..], Vec::as_slice);
             drives.push(Drive {
                 free_percent: volume.free_percent(),
                 watched: settings.watches(&volume),
@@ -103,12 +104,12 @@ pub async fn overview(app: AppHandle) -> Answer<Overview> {
 
 fn explained(app: &AppHandle, mount: &str) -> Result<Arc<Explained>> {
     app.state::<App>()
-        .explained(mount)?
+        .explained(&state::volume(mount)?)?
         .context("This drive was not scanned yet")
 }
 
 #[tauri::command]
-pub async fn report(app: AppHandle, mount: String) -> Answer<serde_json::Value> {
+pub async fn report(app: AppHandle, mount: String) -> Answer<Value> {
     work(move || {
         let explained = explained(&app, &mount)?;
         let report: &Report = &explained.view.report;
@@ -170,57 +171,70 @@ pub async fn wins(app: AppHandle) -> Answer<Vec<Win>> {
     .await
 }
 
+/// What a person chose to clear on one drive.
 #[derive(Deserialize)]
-pub struct Discarded {
+pub struct Plan {
     mount: String,
-    paths: Vec<String>,
+    items: Vec<cleanup::Choice>,
+    trash: Vec<trash::Choice>,
 }
 
 /// Clears items and permanently deletes things from the Trash.
 #[tauri::command]
 pub async fn clear(
     app: AppHandle,
-    paths: Vec<String>,
-    trash: Vec<Discarded>,
+    window: WebviewWindow,
+    plans: Vec<Plan>,
 ) -> Answer<Vec<Outcome>> {
+    if window.label() != windows::MAIN {
+        return Err("Only the main window can clear things".into());
+    }
     work(move || {
-        let state = app.state::<App>();
+        let busy = app.state::<App>().store.busy()?;
         let mut outcomes = Vec::new();
-        let mut touched = BTreeSet::new();
-        {
-            let _busy = state.store.busy()?;
-            for Discarded { mount, paths } in trash {
-                outcomes.extend(trash::purge(&state::volume(&mount)?, &paths)?);
-                touched.insert(mount);
-            }
-            for explained in state.all_explained()? {
-                let view = &explained.view;
-                let own: Vec<String> = paths
-                    .iter()
-                    .filter(|path| view.item(path).is_some())
-                    .cloned()
-                    .collect();
-                if !own.is_empty() {
-                    touched.insert(view.report.mount.clone());
-                    let done = |outcome: &Outcome| state::emit(&app, "cleared", outcome);
-                    outcomes.extend(cleanup::clear(view, &own, &explained.knowledge, done)?);
-                }
+        for plan in &plans {
+            // One drive that fails must not hide what happened on the others.
+            if let Err(error) = clear_drive(&app, plan, &mut outcomes) {
+                outcomes.push(Outcome::failed(&plan.mount, &plan.mount, &error));
             }
         }
-        rescan(&app, touched.into_iter().collect());
+        drop(busy);
+        rescan(&app, plans.into_iter().map(|plan| plan.mount).collect());
         Ok(outcomes)
     })
     .await
 }
 
+fn clear_drive(app: &AppHandle, plan: &Plan, outcomes: &mut Vec<Outcome>) -> Result<()> {
+    if !plan.trash.is_empty() {
+        outcomes.extend(trash::purge(&state::volume(&plan.mount)?, &plan.trash));
+    }
+    if !plan.items.is_empty() {
+        let explained = explained(app, &plan.mount)?;
+        let done = |outcome: &Outcome| state::emit(app, "cleared", outcome);
+        outcomes.extend(cleanup::clear(
+            &explained.view,
+            &plan.items,
+            &explained.knowledge,
+            done,
+        ));
+    }
+    Ok(())
+}
+
 /// Scans drives one after the other, so the numbers match again after clearing things.
 fn rescan(app: &AppHandle, mut mounts: Vec<String>) {
-    let Some(mount) = mounts.pop() else {
-        return monitor::wake_up(app);
-    };
-    let started = state::volume(&mount)
-        .and_then(|volume| scanner::start(app, &volume, false, move |app, _| rescan(app, mounts)));
-    state::settle(app, Area::Scan, started);
+    while let Some(mount) = mounts.pop() {
+        let rest = mounts.clone();
+        let started = state::volume(&mount)
+            .and_then(|volume| scanner::start(app, &volume, false, move |app| rescan(app, rest)));
+        let waiting = started.is_ok();
+        state::settle(app, Area::Scan, started);
+        if waiting {
+            return;
+        }
+    }
+    monitor::wake_up(app);
 }
 
 #[derive(Serialize)]
@@ -255,7 +269,7 @@ pub async fn trash() -> Answer<Vec<DriveTrash>> {
 pub async fn start_scan(app: AppHandle, mount: String) -> Answer<()> {
     work(move || {
         let volume = state::volume(&mount)?;
-        scanner::start(&app, &volume, false, |app, _| monitor::wake_up(app))
+        scanner::start(&app, &volume, false, monitor::wake_up)
     })
     .await
 }
@@ -291,9 +305,9 @@ pub async fn preferences(app: AppHandle) -> Answer<Preferences> {
 }
 
 #[tauri::command]
-pub async fn save_settings(app: AppHandle, settings: Settings) -> Answer<()> {
+pub async fn change_settings(app: AppHandle, changes: Map<String, Value>) -> Answer<()> {
     work(move || {
-        settings.save(&app.state::<App>().store)?;
+        Settings::change(&app.state::<App>().store, changes)?;
         monitor::wake_up(&app);
         state::changed(&app);
         Ok(())
@@ -325,25 +339,59 @@ pub async fn install_command() -> Answer<()> {
     })
     .await
 }
+/// Refuses to replace a command that something else installed.
+fn ensure_own(file: &Path, own: impl Fn(&Path) -> std::io::Result<bool>) -> Result<()> {
+    match own(file) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(true) => Ok(()),
+        Ok(false) => anyhow::bail!("Another program already has a command with this name"),
+        Err(error) => Err(error.into()),
+    }
+}
 #[cfg(unix)]
-fn link_command(cli: &Path, file: &Path) -> std::io::Result<()> {
+fn link_command(cli: &Path, file: &Path) -> Result<()> {
+    ensure_own(file, |file| {
+        Ok(file.symlink_metadata()?.is_symlink()
+            && std::fs::read_link(file)?.ends_with("Contents/MacOS/litterbox"))
+    })?;
     if file.is_symlink() {
         std::fs::remove_file(file)?;
     }
-    std::os::unix::fs::symlink(cli, file)
+    Ok(std::os::unix::fs::symlink(cli, file)?)
 }
 /// Links need administrator rights on Windows, so this writes one script for PowerShell and cmd,
 /// and one for Git Bash.
 #[cfg(windows)]
-fn link_command(cli: &Path, file: &Path) -> std::io::Result<()> {
-    std::fs::write(
-        file.with_extension("cmd"),
-        format!("@\"{}\" %*\r\n", cli.display()),
-    )?;
-    std::fs::write(
-        file,
-        format!("#!/bin/sh\nexec '{}' \"$@\"\n", cli.display()),
-    )
+fn link_command(cli: &Path, file: &Path) -> Result<()> {
+    let cli = cli.display().to_string();
+    let scripts = [
+        (file.with_extension("cmd"), ["@\"", &cli, "\" %*\r\n"]),
+        (
+            file.to_path_buf(),
+            [
+                "#!/bin/sh\nexec '",
+                &cli.replace('\'', r"'\''"),
+                "' \"$@\"\n",
+            ],
+        ),
+    ];
+    for (script, [start, _, end]) in &scripts {
+        ensure_own(script, |file| {
+            if !file.symlink_metadata()?.is_file() {
+                return Ok(false);
+            }
+            let contents = std::fs::read(file)?;
+            let installed = std::str::from_utf8(&contents)
+                .ok()
+                .and_then(|text| text.strip_prefix(start)?.strip_suffix(end));
+            Ok(installed
+                .is_some_and(|cli| cli.ends_with(r"\litterbox.exe") && !cli.contains(['\n', '"'])))
+        })?;
+    }
+    for (script, contents) in scripts {
+        std::fs::write(script, contents.concat())?;
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -361,7 +409,7 @@ pub async fn ask(app: AppHandle, path: String) -> Answer<Asked> {
         let cli = if command_file()?.exists() {
             "litterbox".into()
         } else {
-            format!("\"{}\"", scanner::cli()?.display())
+            investigate::bundled(&scanner::cli()?)
         };
         let drive = volumes::list()?
             .into_iter()

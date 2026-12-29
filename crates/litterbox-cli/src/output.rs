@@ -241,14 +241,17 @@ pub fn plan(items: &[&Item]) {
 
 pub fn outcomes(outcomes: &[Outcome]) {
     for outcome in outcomes {
+        let size = human(outcome.freed + outcome.trashed);
         match &outcome.error {
-            None => println!("{:>9}  {}", human(outcome.freed), outcome.title),
-            Some(error) => println!("{:>9}  {}: {error}", human(outcome.freed), outcome.title),
+            None => println!("{size:>9}  {}", outcome.title),
+            Some(error) => println!("{size:>9}  {}: {error}", outcome.title),
         }
     }
+    let sum = |part: fn(&Outcome) -> u64| human(outcomes.iter().map(part).sum());
     println!(
-        "{} freed.",
-        human(outcomes.iter().map(|outcome| outcome.freed).sum())
+        "{} freed, {} moved to the Trash.",
+        sum(|outcome| outcome.freed),
+        sum(|outcome| outcome.trashed)
     );
 }
 
@@ -264,7 +267,7 @@ pub fn trash(drives: &[Trash]) {
                 "{:>9}  {}  ({})",
                 human(item.size),
                 item.name,
-                age(item.trashed_at)
+                item.trashed_at.map_or("no date".into(), age)
             );
         }
     }
