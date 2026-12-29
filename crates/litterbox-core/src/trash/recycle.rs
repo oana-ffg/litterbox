@@ -88,7 +88,7 @@ fn random_name() -> String {
     (0..6).map(|_| letter()).collect()
 }
 
-pub fn put(path: &Path, size: u64) -> Result<PathBuf> {
+pub fn put(path: &Path, size: u64) -> Result<Option<PathBuf>> {
     let original = path.to_str().context("The name is not valid text")?;
     let drive = original
         .get(..3)
@@ -126,7 +126,7 @@ pub fn put(path: &Path, size: u64) -> Result<PathBuf> {
             return Err(error).context("Something may be using it");
         }
         platform::changed();
-        return Ok(item);
+        return Ok(Some(item));
     }
     bail!("Cannot find a free name in the Recycle Bin")
 }
@@ -153,9 +153,9 @@ mod tests {
             folder: temp.path().into(),
         };
         let recycle = || {
-            let item = trash::put(&folder, 100_000).unwrap();
-            assert!(!folder.exists());
-            trash::Choice::now(drive, &item).unwrap()
+            let moved = trash::put(&store, drive, &folder, 100_000).unwrap();
+            assert!(!folder.exists() && moved.error.is_none());
+            moved.item.unwrap()
         };
         let choice = recycle();
         let listed = trash::list(&store, drive).unwrap();

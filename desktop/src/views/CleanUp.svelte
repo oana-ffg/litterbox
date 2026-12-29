@@ -1,7 +1,7 @@
 <script lang="ts">
   import { listen } from "@tauri-apps/api/event";
   import { onMount } from "svelte";
-  import { SvelteSet } from "svelte/reactivity";
+  import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import ItemDetails from "../components/ItemDetails.svelte";
   import { api, type DriveTrash, type Outcome, type Win } from "../lib/api";
   import { age, count, size } from "../lib/format";
@@ -34,11 +34,16 @@
   const chosen = new SvelteSet<string>();
   const chosenTrash = new SvelteSet<string>();
   const open = new SvelteSet<string>();
+  /** How many items of a Trash group are listed. Thousands at once would be slow. */
+  const listed = new SvelteMap<string, number>();
+  const PAGE = 200;
   let details = $state<string | null>(null);
   let dialog = $state<HTMLDialogElement | null>(null);
   /** What the dialog asks about. Agents and scans can change the list behind it. */
   let review = $state<{ items: Win[]; trash: TrashPick[] } | null>(null);
   let working = $state(false);
+  /** How many folders are being moved to the Trash, and how many of them were. */
+  let moving = $state(0);
   let cleared = $state(0);
   let results = $state<Outcome[] | null>(null);
   /** What the last clearing moved to the Trash, until it is emptied or put back. */
@@ -144,8 +149,9 @@
     review = { items: $state.snapshot(items) as Win[], trash: $state.snapshot(trash) };
     dialog?.showModal();
   }
-  async function run(action: () => Promise<Outcome[]>) {
+  async function run(action: () => Promise<Outcome[]>, folders = 0) {
     working = true;
+    moving = folders;
     cleared = 0;
     results = null;
     moved = [];
@@ -162,7 +168,7 @@
     dialog?.close();
     if (!review) return;
     const { items, trash } = review;
-    await run(() => api.clear(plans(items, trash)));
+    await run(() => api.clear(plans(items, trash)), selectionTotals(items).count);
     if (results) {
       moved = movedToTrash(results, items);
       for (const item of items) chosen.delete(tickOf(item));
@@ -197,8 +203,9 @@
   <div class="card result" role="status">
     {#if returned && done}
       <strong>Put back {count(done, "thing")}.</strong>
+    {:else if freed || (done && !trashed)}
+      <strong>Freed {size(freed)}.</strong>
     {/if}
-    {#if freed}<strong>Freed {size(freed)}.</strong>{/if}
     {#if trashed}
       <strong>Moved {size(trashed)} to the Trash.</strong>
       <span>It uses space until you empty it. If something is missing now, put it back.</span>
@@ -351,9 +358,10 @@
                 </div>
                 {#if open.has(group.key)}
                   <ul class="inside">
+                    {const shown = $derived(listed.get(group.key) ?? PAGE)}
                     {#each [...group.items]
                       .sort((a, b) => b.size - a.size)
-                      .slice(0, 200) as item (item.path)}
+                      .slice(0, shown) as item (item.path)}
                       <li class="row small">
                         {@render box(chosenTrash, [item.identity], item.name)}
                         <span class="grow">
@@ -373,8 +381,12 @@
                         <span class="number">{size(item.size)}</span>
                       </li>
                     {/each}
-                    {#if group.items.length > 200}
-                      <li class="soft">and {count(group.items.length - 200, "smaller item")}</li>
+                    {#if group.items.length > shown}
+                      <li>
+                        <button class="link" onclick={() => listed.set(group.key, shown + PAGE)}>
+                          Show more ({count(group.items.length - shown, "smaller item")})
+                        </button>
+                      </li>
                     {/if}
                   </ul>
                 {/if}
@@ -392,9 +404,7 @@
   <footer class="card">
     {#if working}
       <span role="status">
-        {asked.count > 1
-          ? `Moving ${Math.min(cleared + 1, asked.count)} of ${asked.count}…`
-          : "Working…"}
+        {moving > 1 ? `Moving ${Math.min(cleared + 1, moving)} of ${moving}…` : "Working…"}
       </span>
     {:else}
       <span>

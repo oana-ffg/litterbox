@@ -4,21 +4,19 @@
 //! A scan can be hours old. What it found decides what LitterBox offers, but right before
 //! something is removed it must still be recognisable as what was offered.
 use crate::{
-    catalog::{Catalog, Clear, Rule, Safety},
+    catalog::{Catalog, Rule, Safety},
     identity,
     places::{Places, familiar},
     report::{Item, Knowledge, View, is_recent},
     scan::{self, Gap, Options, Progress, Tree, markers},
     settings::Settings,
+    store::Store,
     trash,
     volumes::{self, Volume},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 /// Items that free less only add noise.
@@ -157,7 +155,7 @@ pub fn wins(view: &View) -> Vec<&Item> {
         .report
         .items
         .iter()
-        .filter(|item| item.clear.is_some() && item.freeable >= SMALLEST)
+        .filter(|item| item.clear && item.freeable >= SMALLEST)
         .collect();
     items.sort_by_key(|item| std::cmp::Reverse(item.freeable));
     items
@@ -184,6 +182,7 @@ pub fn clear(
     view: &View,
     choices: &[Choice],
     knowledge: &Knowledge,
+    store: &Store,
     mut done: impl FnMut(&Outcome),
 ) -> Vec<Outcome> {
     let mut outcomes = Vec::new();
@@ -201,7 +200,9 @@ pub fn clear(
             .context("A newer scan found something else here. Look at the list again")
             .and_then(|item| {
                 let volume = connected(&view.snapshot.volume)?;
-                clear_one(item, &volume, Running::now, knowledge, trash::put)
+                clear_one(item, &volume, Running::now, knowledge, |path, size| {
+                    trash::put(store, &volume, path, size)
+                })
             })
             .map(|cleared| Outcome {
                 path: choice.path.clone(),
@@ -234,13 +235,10 @@ fn clear_one(
     volume: &Volume,
     running: impl Fn() -> Result<Running>,
     knowledge: &Knowledge,
-    put: impl Fn(&Path, u64) -> Result<PathBuf>,
+    put: impl Fn(&Path, u64) -> Result<trash::Moved>,
 ) -> Result<Outcome> {
-    let clear = item
-        .clear
-        .context("LitterBox does not know how to clear this")?;
     ensure!(
-        matches!(item.safety, Safety::Safe | Safety::Check),
+        item.clear && matches!(item.safety, Safety::Safe | Safety::Check),
         "This is not safe to clear"
     );
     let path = Path::new(&item.path);
@@ -253,28 +251,13 @@ fn clear_one(
     }
     ensure_same(item, volume)?;
 
-    let permissions = fs::symlink_metadata(path)?.permissions();
     let moved = put(path, tree.dirs[0].size)?;
-    let mut cleared = Outcome {
+    Ok(Outcome {
         trashed: tree.dirs[0].freeable,
+        trash: moved.item,
+        error: moved.error.map(|error| format!("{error:#}")),
         ..Outcome::default()
-    };
-    // From here on, a failure must not look as if nothing happened.
-    let left = match clear {
-        Clear::Folder => Ok(()),
-        Clear::Contents => fs::create_dir(path)
-            .and_then(|()| fs::set_permissions(path, permissions))
-            .context("It is in the Trash, but LitterBox cannot leave an empty folder in its place"),
-    };
-    let found = trash::Choice::now(volume, &moved)
-        .context("It is in the Trash, but LitterBox cannot find it there to put it back");
-    let (trash, lost) = match found {
-        Ok(trash) => (Some(trash), None),
-        Err(error) => (None, Some(error)),
-    };
-    cleared.trash = trash;
-    cleared.error = left.err().or(lost).map(|error| format!("{error:#}"));
-    Ok(cleared)
+    })
 }
 
 const CHANGED: &str = "This is no longer the folder that was scanned. Scan again";
@@ -297,9 +280,10 @@ fn plain(path: &Path) -> String {
 
 /// Refuses links, and folders that are reached through one. A link can lead to anything.
 pub(crate) fn ensure_plain(path: &Path) -> Result<()> {
-    let kind = fs::symlink_metadata(path).context("It is already gone")?;
-    ensure!(kind.is_dir(), CHANGED);
-    ensure!(plain(&fs::canonicalize(path)?) == plain(path), CHANGED);
+    for folder in path.ancestors() {
+        let kind = fs::symlink_metadata(folder).context("It is already gone")?;
+        ensure!(kind.is_dir(), CHANGED);
+    }
     Ok(())
 }
 
@@ -425,6 +409,7 @@ fn is_placeholder(folder: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::{catalog::Kind, report::tests::mac};
+    use std::path::PathBuf;
     #[cfg(unix)]
     use std::process::{Command, Stdio};
 
@@ -436,7 +421,7 @@ mod tests {
     };
     const PARENT: &str = if cfg!(windows) { "npm-cache" } else { ".npm" };
 
-    fn item(path: &Path, rule: &str, clear: Clear) -> Item {
+    fn item(path: &Path, rule: &str) -> Item {
         Item {
             path: path.to_string_lossy().into_owned(),
             identity: identity::of(&drive(), path).ok(),
@@ -453,7 +438,7 @@ mod tests {
             total: 0,
             freeable: u64::MAX,
             modified: 0,
-            clear: Some(clear),
+            clear: true,
             running: Vec::new(),
             recent: false,
             suggested: true,
@@ -488,10 +473,16 @@ mod tests {
         };
         // The real Trash belongs to whoever runs the tests.
         let put = |path: &Path, _| {
-            // Windows gives things in the Recycle Bin names like this one.
-            let trash = path.ancestors().nth(2).unwrap().join("$Rtrash");
+            let trash = path.ancestors().nth(2).unwrap().join("trash");
             fs::rename(path, &trash)?;
-            Ok(trash)
+            let item = trash::Choice {
+                path: trash.to_string_lossy().into_owned(),
+                identity: String::new(),
+            };
+            Ok(trash::Moved {
+                item: Some(item),
+                error: None,
+            })
         };
         clear_one(item, &drive(), running, &at_home(&item.path), put)
     }
@@ -514,11 +505,11 @@ mod tests {
     }
 
     #[test]
-    fn empties_a_cache_but_keeps_the_folder() {
+    fn moves_a_cache_to_the_trash() {
         let (_temp, path) = folder();
-        let cleared = attempt(&item(&path, CACHE, Clear::Contents), &[]).unwrap();
+        let cleared = attempt(&item(&path, CACHE), &[]).unwrap();
         assert!(cleared.trashed >= 100_000 && cleared.freed == 0 && cleared.error.is_none());
-        assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+        assert!(!path.exists());
         let moved = cleared.trash.unwrap().path;
         assert!(Path::new(&moved).join("inner/file").exists());
     }
@@ -528,7 +519,7 @@ mod tests {
         let (_temp, cache) = folder();
         let path = cache.with_file_name("target");
         fs::rename(&cache, &path).unwrap();
-        let mut build = item(&path, "build.cargo", Clear::Folder);
+        let mut build = item(&path, "build.cargo");
         // The files are new, which only a person can decide to ignore.
         build.recent = true;
         let write = |name: &str| fs::write(path.join(name), "").unwrap();
@@ -566,12 +557,12 @@ mod tests {
     #[test]
     fn never_clears_another_folder_that_took_its_place() {
         let (_temp, path) = folder();
-        let cache = item(&path, CACHE, Clear::Contents);
+        let cache = item(&path, CACHE);
         fs::rename(&path, path.with_file_name("moved")).unwrap();
         fs::create_dir(&path).unwrap();
         fs::write(path.join("thesis.txt"), "x").unwrap();
         assert_eq!(refusal(&cache, &[]), CHANGED);
-        let mut elsewhere = item(&path, CACHE, Clear::Contents);
+        let mut elsewhere = item(&path, CACHE);
         elsewhere.identity = elsewhere.identity.map(|own| format!("other{own}"));
         assert_eq!(refusal(&elsewhere, &[]), CHANGED);
         assert!(path.join("thesis.txt").exists());
@@ -580,7 +571,7 @@ mod tests {
     #[test]
     fn keeps_repositories_in_caches() {
         let (_temp, path) = folder();
-        let cache = item(&path, CACHE, Clear::Contents);
+        let cache = item(&path, CACHE);
         for repository in [".GIT", "inner/.GIT", "inner/.svn"] {
             let repository = path.join(repository);
             fs::create_dir(&repository).unwrap();
@@ -602,7 +593,7 @@ mod tests {
     #[test]
     fn keeps_known_folders_that_were_moved_into_a_cache() {
         let (_temp, path) = folder();
-        let cache = item(&path, CACHE, Clear::Contents);
+        let cache = item(&path, CACHE);
         let home = path.ancestors().nth(2).unwrap();
         for (link, target) in [
             (".cargo/registry", path.join("inner")),
@@ -631,7 +622,7 @@ mod tests {
     fn keeps_everything_when_a_link_could_be_hidden() {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let (_temp, path) = folder();
-        let cache = item(&path, CACHE, Clear::Contents);
+        let cache = item(&path, CACHE);
         let hidden = path.ancestors().nth(2).unwrap().join(".t3/worktrees");
         fs::create_dir_all(&hidden).unwrap();
         symlink(path.join("inner"), hidden.join("demo")).unwrap();
@@ -648,7 +639,7 @@ mod tests {
     #[test]
     fn a_choice_does_not_cover_later_use() {
         let (_temp, path) = folder();
-        let old = item(&path, CACHE, Clear::Contents);
+        let old = item(&path, CACHE);
         let used = Item {
             recent: true,
             ..old.clone()
@@ -665,7 +656,7 @@ mod tests {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let item = item(&path, CACHE, Clear::Contents);
+        let item = item(&path, CACHE);
         let own = Running::now().unwrap().blocking(&item);
         let its = Running::seen_by(Pid::from_u32(reader.id())).unwrap();
         reader.kill().unwrap();
@@ -676,16 +667,16 @@ mod tests {
     #[test]
     fn refuses_what_is_in_use_or_protected() {
         let (_temp, path) = folder();
-        let mut blocked = item(&path, CACHE, Clear::Contents);
+        let mut blocked = item(&path, CACHE);
         blocked.running = vec!["Xcode".into()];
         assert_eq!(refusal(&blocked, &[("xcode", "/x")]), "Close Xcode first");
-        let used = item(&path, CACHE, Clear::Contents);
+        let used = item(&path, CACHE);
         let tool = path.join("Tool");
         for place in [&path, &tool] {
             let running = [("tool", place.to_str().unwrap())];
             assert!(refusal(&used, &running).contains("tool is using this folder"));
         }
-        let mut kept = item(&path, CACHE, Clear::Contents);
+        let mut kept = item(&path, CACHE);
         kept.safety = Safety::Keep;
         assert_eq!(refusal(&kept, &[]), "This is not safe to clear");
         assert!(path.join("inner/file").exists());
@@ -693,7 +684,7 @@ mod tests {
 
     #[test]
     fn agents_need_permission_and_only_get_what_is_suggested() {
-        let suggested = item(Path::new("/x"), CACHE, Clear::Contents);
+        let suggested = item(Path::new("/x"), CACHE);
         let mut uncertain = suggested.clone();
         uncertain.suggested = false;
         let mut settings = Settings::default();
@@ -710,7 +701,7 @@ mod tests {
         let link = temp.path().canonicalize().unwrap().join("link");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         for target in [link.clone(), link.join("inner")] {
-            assert!(attempt(&item(&target, CACHE, Clear::Contents), &[]).is_err());
+            assert!(attempt(&item(&target, CACHE), &[]).is_err());
         }
         assert!(path.join("inner/file").exists());
     }
@@ -725,7 +716,7 @@ mod tests {
             fs::set_permissions(path.join("inner"), permissions).unwrap();
         };
         lock(0o000);
-        let reason = refusal(&item(&path, CACHE, Clear::Contents), &[]);
+        let reason = refusal(&item(&path, CACHE), &[]);
         lock(0o700);
         assert!(reason.contains("cannot be read"), "{reason}");
         assert!(path.join("inner/file").exists());

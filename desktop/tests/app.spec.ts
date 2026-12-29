@@ -76,6 +76,10 @@ test("empties or puts back what it just cleared, and nothing else", async ({ pag
   expect(((await calls(page, "put_back")).at(-1) as { plans: Plan[] }).plans[0].trash).toEqual([
     { path: "/Users/sam/.Trash/export", identity: "trash:export" },
   ]);
+  await page.getByRole("button", { name: /250 items/ }).click();
+  await expect(page.getByRole("button", { name: "Put back note-249" })).toBeHidden();
+  await page.getByRole("button", { name: "Show more (50 smaller items)" }).click();
+  await expect(page.getByRole("button", { name: "Put back note-249" })).toBeVisible();
 });
 
 test("forgets a tick when the folder is no longer what was ticked", async ({ page }) => {

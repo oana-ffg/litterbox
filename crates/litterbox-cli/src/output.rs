@@ -247,10 +247,11 @@ pub fn outcomes(outcomes: &[Outcome]) {
             Some(error) => println!("{size:>9}  {}: {error}", outcome.title),
         }
     }
-    println!(
-        "{} moved to the Trash, where it uses space until it is emptied. The app can put it back.",
-        human(outcomes.iter().map(|outcome| outcome.trashed).sum())
-    );
+    let trashed = outcomes.iter().map(|outcome| outcome.trashed).sum();
+    println!("{} moved to the Trash.", human(trashed));
+    if trashed > 0 {
+        println!("It uses space until the Trash is emptied. The app can put it back.");
+    }
 }
 
 pub fn trash(drives: &[Trash]) {

@@ -15,8 +15,6 @@ export type Kind =
   | "model"
   | "vm"
   | "game";
-/** What goes to the Trash. "contents" leaves an empty folder in its place. */
-export type Clear = "folder" | "contents";
 
 export interface Reserved {
   title: string;
@@ -76,7 +74,7 @@ export interface Item {
   total: number;
   freeable: number;
   modified: number;
-  clear: Clear | null;
+  clear: boolean;
   recent: boolean;
   suggested: boolean;
   note: Note | null;

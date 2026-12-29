@@ -29,7 +29,8 @@ use std::{
 /// Finds out what fills your drives, explains it, and clears what is safe to clear.
 ///
 /// Answers come from the last saved scan, so they are instant. Every answer says how old that
-/// scan is; add --fresh to scan first. Nothing is deleted unless you run `clean --apply`.
+/// scan is; add --fresh to scan first. Only `clean --apply` changes anything on your drives: it moves
+/// things to the Trash.
 #[derive(Parser)]
 #[command(version, max_term_width = 100)]
 struct Cli {
@@ -470,16 +471,14 @@ fn clean(
     let mut outcomes = Vec::new();
     for (view, items) in &chosen {
         let choices: Vec<cleanup::Choice> = items.iter().map(|item| (*item).into()).collect();
-        outcomes.extend(cleanup::clear(view, &choices, &knowledge, |_| ()));
+        let cleared = cleanup::clear(view, &choices, &knowledge, &context.store, |_| ());
+        outcomes.extend(cleared);
     }
-    // A failure here must not hide what was moved.
-    let remembered = trash::remember(&context.store, &outcomes);
     if cli.json {
         print_json(&outcomes)?
     } else {
         output::outcomes(&outcomes)
     }
-    remembered.context("Cannot save where the items were, to put them back")?;
     let failed = outcomes.iter().any(|outcome| outcome.error.is_some());
     Ok(if failed {
         ExitCode::FAILURE

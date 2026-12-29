@@ -28,7 +28,7 @@ const win = (
   total: gigabytes * GB,
   freeable: gigabytes * GB,
   modified: now - 20 * DAY,
-  clear: "contents",
+  clear: true,
   recent: false,
   suggested: true,
   note: null,
@@ -40,7 +40,7 @@ const target = (project: string, gigabytes: number, extra: Partial<Win> = {}) =>
   win(`/Users/sam/code/${project}/target`, "Code projects", "Rust build output", gigabytes, {
     kind: "build",
     title: `Rust build output: ${project}`,
-    clear: "folder",
+    clear: true,
     ...extra,
   });
 
@@ -51,7 +51,7 @@ export const wins: Win[] = [
   target("harbor", 18.3, { recent: true, suggested: false, modified: now - 3600 }),
   win("/Users/sam/.npm/_cacache", "npm", "Download cache", 6.1),
   win("/Users/sam/.cache/uv", "uv (Python)", "Package cache", 3.9, {
-    clear: "folder",
+    clear: true,
   }),
   win("/Users/sam/Library/Caches/Google/Chrome", "Google Chrome", "Browser cache", 2.1, {
     blocked: "Close Google Chrome first",
@@ -60,12 +60,12 @@ export const wins: Win[] = [
     kind: "history",
     safety: "check",
     suggested: false,
-    clear: "folder",
+    clear: true,
     effect: "Those archived conversations can no longer be opened.",
   }),
 ];
 const kept = (path: string, owner: string, title: string, gigabytes: number, extra: Partial<Win>) =>
-  win(path, owner, title, gigabytes, { safety: "keep", clear: null, effect: null, ...extra });
+  win(path, owner, title, gigabytes, { safety: "keep", clear: false, effect: null, ...extra });
 const items = [
   ...wins,
   kept("/Users/sam/.codex/sessions", "Codex", "Conversation transcripts", 35.9, {
@@ -152,6 +152,12 @@ const trash: DriveTrash[] = [
     items: [
       { name: "export", days: 0, gigabytes: 1.2, original: "/Users/sam/export" },
       { name: "old-build", days: 12, gigabytes: 8.3, original: null },
+      ...Array.from({ length: 250 }, (_, index) => ({
+        name: `note-${index}`,
+        days: 400,
+        gigabytes: 0,
+        original: `/Users/sam/note-${index}`,
+      })),
     ].map(({ name, days, gigabytes, original }) => ({
       path: `/Users/sam/.Trash/${name}`,
       identity: `trash:${name}`,

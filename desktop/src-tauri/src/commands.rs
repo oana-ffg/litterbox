@@ -237,10 +237,13 @@ fn clear_drive(app: &AppHandle, plan: &Plan, outcomes: &mut Vec<Outcome>) -> Res
     if !plan.items.is_empty() {
         let explained = explained(app, &plan.mount)?;
         let done = |outcome: &Outcome| state::emit(app, "cleared", outcome);
-        let cleared = cleanup::clear(&explained.view, &plan.items, &explained.knowledge, done);
-        let remembered = trash::remember(&app.state::<App>().store, &cleared);
-        outcomes.extend(cleared);
-        remembered?;
+        outcomes.extend(cleanup::clear(
+            &explained.view,
+            &plan.items,
+            &explained.knowledge,
+            &app.state::<App>().store,
+            done,
+        ));
     }
     Ok(())
 }

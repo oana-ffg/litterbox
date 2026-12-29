@@ -36,14 +36,6 @@ pub enum Safety {
     Keep,
     System,
 }
-/// What to move to the Trash.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Clear {
-    Folder,
-    /// The folder, with an empty one left in its place.
-    Contents,
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum System {
@@ -70,7 +62,9 @@ pub struct Rule {
     pub what: String,
     pub effect: Option<String>,
     pub tip: Option<String>,
-    pub clear: Option<Clear>,
+    /// Whether it can be moved to the Trash.
+    #[serde(default)]
+    pub clear: bool,
     #[serde(default)]
     pub running: Vec<String>,
     pub quiet_days: Option<u32>,
@@ -467,7 +461,7 @@ impl Rule {
     /// folder is scanned and again when it is cleared.
     pub fn fits(&self, own: u16, parent: u16) -> bool {
         // Tools can be told to build into the project itself.
-        if self.clear.is_some() && own & markers::PROJECT != 0 {
+        if self.clear && own & markers::PROJECT != 0 {
             return false;
         }
         self.needs.iter().filter(|need| *need != STEAM).all(|need| {
@@ -615,8 +609,7 @@ mod tests {
             );
             let clearable = matches!(rule.safety, Safety::Safe | Safety::Check);
             assert_eq!(
-                rule.clear.is_some(),
-                clearable,
+                rule.clear, clearable,
                 "{id}: only safe and check items can be cleared"
             );
             assert_eq!(

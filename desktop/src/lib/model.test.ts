@@ -29,7 +29,7 @@ const win = (path: string, extra: Partial<Win> = {}): Win => ({
   total: 1e9,
   freeable: 1e9,
   modified: 0,
-  clear: "folder",
+  clear: true,
   recent: false,
   suggested: true,
   note: null,
