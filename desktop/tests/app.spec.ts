@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Plan } from "../src/lib/api";
-import { archived, calls, change, useDemo, wins } from "./demo";
+import { archived, calls, change, overview, useDemo, wins } from "./demo";
 
 test("shows what uses the space and explains it", async ({ page }, info) => {
   await useDemo(page);
@@ -70,6 +70,39 @@ test("clears one drive at a time, starting with the internal one", async ({ page
   await page.getByRole("button", { name: /^Macintosh HD/ }).click();
   await expect(page.getByLabel("npm: Download cache")).toBeChecked();
   await expect(page.getByLabel("Trash on Macintosh HD: Today")).toBeChecked();
+});
+
+test("takes a question back when its drive is gone", async ({ page }) => {
+  const dialog = page.getByRole("dialog");
+  const [startup, archive] = overview.drives;
+  await useDemo(page);
+  await page.getByRole("button", { name: /^Clean up/ }).click();
+  const ask = async () => {
+    await page.getByRole("button", { name: /^Archive/ }).click();
+    await page.getByRole("button", { name: "Clear…" }).click();
+    await expect(dialog).toBeVisible();
+  };
+  await ask();
+  // Free space is measured every minute, and that changes nothing here.
+  await change(page, { overview: structuredClone(overview) }, "space");
+  await expect(dialog).toBeVisible();
+
+  // Another drive under the same name.
+  const work = { ...archive, id: "work" };
+  const other = { ...archived, path: "/Volumes/Archive/work/target", identity: "disk:work" };
+  const news = { overview: { ...overview, drives: [startup, work] }, wins: [...wins, other] };
+  await change(page, news, "space");
+  await expect(dialog).toBeHidden();
+  await page.getByRole("button", { name: /^Code projects/ }).click();
+  await expect(page.getByText(other.path)).toBeVisible();
+
+  await change(page, { overview, wins: [...wins, archived] });
+  await page.getByLabel("Code projects: Rust build output").check();
+  await ask();
+  await change(page, { overview: { ...overview, drives: [startup] } }, "space");
+  await expect(page.getByRole("heading", { name: "Clean up Macintosh HD" })).toBeVisible();
+  await expect(dialog).toBeHidden();
+  expect(await calls(page, "clear")).toEqual([]);
 });
 
 test("empties or puts back what it just cleared, and nothing else", async ({ page }, info) => {

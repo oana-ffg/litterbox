@@ -73,9 +73,16 @@
     for (const identity of chosenTrash) if (!present.has(identity)) chosenTrash.delete(identity);
   }
 
+  const shown = $derived(drive.id);
+  $effect(() => {
+    void shown;
+    // It asks about the drive that was shown until now.
+    dialog?.close();
+  });
   $effect(() => {
     void session.version;
     void preselect;
+    void shown;
     void load();
     void loadTrash();
   });
@@ -343,10 +350,10 @@
             </div>
             {#if open.has(group.key)}
               <ul class="inside">
-                {const shown = $derived(listed.get(group.key) ?? PAGE)}
+                {const limit = $derived(listed.get(group.key) ?? PAGE)}
                 {#each [...group.items]
                   .sort((a, b) => b.size - a.size)
-                  .slice(0, shown) as item (item.path)}
+                  .slice(0, limit) as item (item.path)}
                   <li class="row small">
                     {@render box(chosenTrash, [item.identity], item.name)}
                     <span class="grow">
@@ -366,10 +373,10 @@
                     <span class="number">{size(item.size)}</span>
                   </li>
                 {/each}
-                {#if group.items.length > shown}
+                {#if group.items.length > limit}
                   <li>
-                    <button class="link" onclick={() => listed.set(group.key, shown + PAGE)}>
-                      Show more ({count(group.items.length - shown, "smaller item")})
+                    <button class="link" onclick={() => listed.set(group.key, limit + PAGE)}>
+                      Show more ({count(group.items.length - limit, "smaller item")})
                     </button>
                   </li>
                 {/if}

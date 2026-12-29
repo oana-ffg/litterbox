@@ -22,6 +22,8 @@ export interface Reserved {
   size: number;
 }
 export interface Drive {
+  /** Stays with the drive, also when another one gets the same letter. */
+  id: string;
   mount: string;
   name: string;
   kind: "startup" | "drive" | "backup";
