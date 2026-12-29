@@ -43,9 +43,9 @@ pub fn since(
     days: u32,
     knowledge: &Knowledge,
 ) -> Result<Option<Changes>> {
-    let mount = &new.report.mount;
+    let volume = &new.snapshot.volume;
     let latest = new.report.scanned_at;
-    let mut earlier = snapshot::history(store, mount)?;
+    let mut earlier = snapshot::history(store, volume)?;
     earlier.retain(|time| *time < latest);
     // Allow a few hours of slack, because daily scans do not start on the second.
     let wanted = latest - i64::from(days) * DAY + DAY / 4;
@@ -57,7 +57,7 @@ pub fn since(
     else {
         return Ok(None);
     };
-    let old = View::new(snapshot::load(store, mount, *time)?, knowledge);
+    let old = View::new(snapshot::load(store, volume, *time)?, knowledge);
     Ok(Some(between(&old, new)))
 }
 

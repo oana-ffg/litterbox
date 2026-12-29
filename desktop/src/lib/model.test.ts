@@ -7,6 +7,7 @@ import {
   groupWins,
   mountOf,
   outermost,
+  plans,
   selectionTotals,
   usageParts,
 } from "./model";
@@ -42,12 +43,28 @@ describe("clean-up list", () => {
       win("/b/target", { freeable: 5e9 }),
       win("/c/target", { recent: true, suggested: false }),
       win("/logs", { rule: "mac.logs", safety: "check", suggested: false, clear: "trash" }),
-      win("/tiny", { freeable: 10 }),
     ]);
     expect(groups.map((group) => [group.section, group.items.length])).toEqual([
       ["ready", 2],
       ["recent", 1],
       ["check", 1],
+    ]);
+  });
+
+  it("sends exactly what was shown, per drive", () => {
+    const old = { name: "x", original: null, size: 1, trashed_at: 7 };
+    expect(
+      plans(
+        [win("/a"), win("/a/target"), win("/Volumes/X/b", { mount: "/Volumes/X", rule: "npm" })],
+        [{ ...old, path: "/T/x", mount: "/" }],
+      ),
+    ).toEqual([
+      {
+        mount: "/",
+        items: [{ path: "/a", rule: "build.cargo" }],
+        trash: [{ path: "/T/x", trashed_at: 7 }],
+      },
+      { mount: "/Volumes/X", items: [{ path: "/Volumes/X/b", rule: "npm" }], trash: [] },
     ]);
   });
 

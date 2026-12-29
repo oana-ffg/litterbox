@@ -28,7 +28,7 @@ fn main() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init());
     #[cfg(windows)]
-    let builder = builder.plugin(tauri_plugin_notification::init()).plugin(
+    let builder = builder.plugin(
         tauri_plugin_autostart::Builder::new()
             .args([BACKGROUND])
             .build(),
@@ -58,7 +58,7 @@ fn main() {
             commands::start_scan,
             commands::cancel_scan,
             commands::preferences,
-            commands::save_settings,
+            commands::change_settings,
             commands::set_start_at_login,
             commands::install_command,
             commands::ask,

@@ -7,7 +7,7 @@ use crate::{
 use anyhow::Result;
 use litterbox_core::{
     DAY, alerts,
-    alerts::Alert,
+    alerts::{Alert, Reported},
     changes, human, now,
     settings::{Schedule, Settings},
     snapshot,
@@ -30,8 +30,10 @@ const RETRY: i64 = 6 * 3600;
 pub fn start(app: &AppHandle, wake: Receiver<()>) {
     let app = app.clone();
     std::thread::spawn(move || {
+        // Kept here as well, so a full drive that cannot save it does not warn every minute.
+        let mut reported = None;
         loop {
-            state::settle(&app, Area::Monitor, check(&app));
+            state::settle(&app, Area::Monitor, check(&app, &mut reported));
             match wake.recv_timeout(INTERVAL) {
                 Ok(()) | Err(RecvTimeoutError::Timeout) => (),
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -40,31 +42,55 @@ pub fn start(app: &AppHandle, wake: Receiver<()>) {
     });
 }
 
-fn check(app: &AppHandle) -> Result<()> {
+fn check(app: &AppHandle, reported: &mut Option<Reported>) -> Result<()> {
     let state = app.state::<App>();
     let settings = Settings::load(&state.store)?;
     let volumes = volumes::list()?;
+    let reported = match reported {
+        Some(reported) => reported,
+        None => reported.insert(alerts::reported(&state.store)?),
+    };
+    // Warnings come first. Nothing that fails afterwards may hold them back.
+    let warned = warn(app, &volumes, &settings, reported);
     alerts::record(&state.store, &volumes, now())?;
+    warned?;
     tray::show(app, &volumes, &settings)?;
-    let mut reported = alerts::reported(&state.store)?;
-    let before = reported.clone();
-    let mut delivered = true;
-    for alert in alerts::evaluate(&mut reported, &volumes, &settings) {
-        let (title, body) = message(&state, &alert);
-        delivered &=
-            state::settle(app, Area::Notification, notify::send(app, &title, &body)).is_some();
-    }
-    if delivered && reported != before {
-        alerts::save_reported(&state.store, &reported)?;
-    }
     state::emit(app, "space", ());
     if lock(&state.scan).is_none()
         && let Some(volume) = due(&state, &volumes, &settings)?
     {
-        scanner::start(app, volume, true, |app, _| {
-            // Another drive may be waiting for its turn.
-            wake_up(app);
-        })?;
+        // Another drive may be waiting for its turn afterwards.
+        scanner::start(app, volume, true, wake_up)?;
+    }
+    Ok(())
+}
+
+fn warn(
+    app: &AppHandle,
+    volumes: &[Volume],
+    settings: &Settings,
+    reported: &mut Reported,
+) -> Result<()> {
+    let state = app.state::<App>();
+    let before = reported.clone();
+    let alerts = alerts::evaluate(reported, volumes, settings);
+    let mut problem = None;
+    for alert in &alerts {
+        let (title, body) = message(&state, alert);
+        if let Err(error) = notify::send(app, &title, &body) {
+            problem = Some(error);
+            // Try this one again next time.
+            match before.get(&alert.volume.id) {
+                Some(level) => reported.insert(alert.volume.id.clone(), *level),
+                None => reported.remove(&alert.volume.id),
+            };
+        }
+    }
+    if problem.is_some() || !alerts.is_empty() {
+        state::settle(app, Area::Notification, problem.map_or(Ok(()), Err));
+    }
+    if *reported != before {
+        alerts::save_reported(&state.store, reported)?;
     }
     Ok(())
 }
@@ -76,10 +102,15 @@ pub fn wake_up(app: &AppHandle) {
 }
 
 fn message(state: &App, alert: &Alert) -> (String, String) {
-    let title = format!("{} is almost full", alert.name);
-    let mut body = format!("{} left ({:.0}%).", human(alert.free), alert.free_percent);
+    let volume = &alert.volume;
+    let title = format!("{} is almost full", volume.name);
+    let mut body = format!(
+        "{} left ({:.0}%).",
+        human(volume.free),
+        volume.free_percent()
+    );
     // The warning matters more than its details, so it is sent without them when they fail.
-    match grown(state, &alert.mount) {
+    match grown(state, volume) {
         Ok(Some(grown)) => body += &format!(" {grown}"),
         Ok(None) => (),
         Err(error) => eprintln!("LitterBox: cannot say what grew: {error:#}"),
@@ -87,8 +118,8 @@ fn message(state: &App, alert: &Alert) -> (String, String) {
     (title, body)
 }
 
-fn grown(state: &App, mount: &str) -> Result<Option<String>> {
-    let Some(explained) = state.explained(mount)? else {
+fn grown(state: &App, volume: &Volume) -> Result<Option<String>> {
+    let Some(explained) = state.explained(volume)? else {
         return Ok(None);
     };
     let changes = changes::since(&state.store, &explained.view, 7, &explained.knowledge)?;
@@ -113,14 +144,14 @@ fn due<'v>(state: &App, volumes: &'v [Volume], settings: &Settings) -> Result<Op
     };
     let now = now();
     for volume in volumes.iter().filter(|volume| settings.watches(volume)) {
-        let last = snapshot::history(&state.store, &volume.mount)?.pop();
+        let last = snapshot::history(&state.store, volume)?.pop();
         if last.is_some_and(|last| now - last < interval) {
             continue;
         }
         let mut tried = lock(&TRIED);
         let tried = tried.get_or_insert_default();
-        if tried.get(&volume.mount).is_none_or(|at| now - at >= RETRY) {
-            tried.insert(volume.mount.clone(), now);
+        if tried.get(&volume.id).is_none_or(|at| now - at >= RETRY) {
+            tried.insert(volume.id.clone(), now);
             return Ok(Some(volume));
         }
     }

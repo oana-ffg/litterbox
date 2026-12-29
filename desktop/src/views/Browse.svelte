@@ -12,7 +12,7 @@
   $effect(() => {
     void session.version;
     const wanted = path;
-    void attempt(() => api.explain(wanted)).then((answer) => {
+    void attempt(() => api.explain(wanted), "page").then((answer) => {
       if (wanted === path) found = answer ?? null;
     });
   });

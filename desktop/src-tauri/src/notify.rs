@@ -11,7 +11,13 @@ pub fn send(_: &AppHandle, title: &str, body: &str) -> Result<()> {
         UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest,
         UNUserNotificationCenter,
     };
-    use std::{sync::mpsc, time::Duration};
+    use std::{
+        sync::{
+            atomic::{AtomicU32, Ordering},
+            mpsc,
+        },
+        time::Duration,
+    };
 
     // Outside an app bundle, macOS ends the process instead of returning an error.
     let bundled = std::env::current_exe()?
@@ -50,7 +56,10 @@ pub fn send(_: &AppHandle, title: &str, body: &str) -> Result<()> {
     content.setSound(Some(
         &objc2_user_notifications::UNNotificationSound::defaultSound(),
     ));
-    let id = NSString::from_str(&format!("space-{}", litterbox_core::now()));
+    // A notification replaces an earlier one with the same ID.
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let id = NSString::from_str(&format!("space-{}-{count}", litterbox_core::now()));
     let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
     let (answer, answered) = mpsc::channel();
     let block = RcBlock::new(move |error: *mut NSError| {
@@ -66,11 +75,12 @@ pub fn send(_: &AppHandle, title: &str, body: &str) -> Result<()> {
 
 #[cfg(windows)]
 pub fn send(app: &AppHandle, title: &str, body: &str) -> Result<()> {
-    use tauri_plugin_notification::NotificationExt;
-    Ok(app
-        .notification()
-        .builder()
+    use anyhow::Context;
+    use tauri_winrt_notification::Toast;
+    // Windows knows this name from the shortcut that the installer makes.
+    Toast::new(&app.config().identifier)
         .title(title)
-        .body(body)
-        .show()?)
+        .text1(body)
+        .show()
+        .context("Windows did not show a notification")
 }

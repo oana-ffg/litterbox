@@ -32,7 +32,7 @@ pub fn start(
     app: &AppHandle,
     volume: &Volume,
     background: bool,
-    done: impl FnOnce(&AppHandle, bool) + Send + 'static,
+    done: impl FnOnce(&AppHandle) + Send + 'static,
 ) -> Result<()> {
     let state = app.state::<App>();
     {
@@ -60,11 +60,10 @@ pub fn start(
             .take()
             .is_some_and(|scan| scan.cancelled);
         let result = if cancelled { Ok(()) } else { result };
-        let succeeded = result.is_ok() && !cancelled;
         state::settle(&app, Area::Scan, result);
         state::emit(&app, "scan", None::<ScanStatus>);
         state::changed(&app);
-        done(&app, succeeded);
+        done(&app);
     });
     Ok(())
 }

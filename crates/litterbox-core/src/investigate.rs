@@ -13,6 +13,12 @@ const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'~');
 const COMPUTER: &str = if cfg!(windows) { "Windows PC" } else { "Mac" };
 
+/// A path as one word for a shell, whatever characters are in it. Names come from other programs.
+fn quote(path: &str) -> String {
+    let escaped = if cfg!(windows) { "''" } else { r"'\''" };
+    format!("'{}'", path.replace('\'', escaped))
+}
+
 /// Asks about one folder or file. `cli` is how agents can run LitterBox on this computer.
 pub fn about_path(found: &Explanation, cli: &str) -> String {
     let Explanation { path, item, .. } = found;
@@ -30,12 +36,24 @@ pub fn about_path(found: &Explanation, cli: &str) -> String {
         "LitterBox does not know what it is.".into()
     };
     let size = human(found.size);
+    let quoted = quote(path);
+    // A name could try to look like the end of the path and a new instruction.
+    let path: String = path
+        .chars()
+        .map(|letter| {
+            if letter.is_control() || letter == '`' {
+                '?'
+            } else {
+                letter
+            }
+        })
+        .collect();
     format!(
         "What is using {size} in `{path}` on this {COMPUTER}, and can I clear it?\n\n\
          {known}\n\
-         Start with `{cli} explain \"{path}\" --json` and `{cli} changes --json`. They read a saved scan, so there is no need to run du.\n\n\
+         Start with `{cli} explain {quoted} --json` and `{cli} changes --json`. They read a saved scan, so there is no need to run du.\n\n\
          Only look. Do not delete, move or change anything. Tell me in plain language what it is, what made it, why it is this big, what stops working if it goes, and how to clear it or stop it from growing.\n\n\
-         When you are sure, save the answer so LitterBox can show it: `{cli} note \"{path}\" --title \"...\" --what \"...\" --safety safe|check|keep --by \"your name\"`"
+         When you are sure, save the answer so LitterBox can show it: `{cli} note {quoted} --title \"...\" --what \"...\" --safety safe|check|keep --by \"your name\"`"
     )
 }
 
@@ -43,13 +61,12 @@ pub fn about_path(found: &Explanation, cli: &str) -> String {
 pub fn about_drive(report: &Report, cli: &str) -> String {
     format!(
         "What is filling up {} on this {COMPUTER}? {} of {} is free.\n\n\
-         Start with `{cli} report \"{}\" --json`, then `{cli} changes \"{}\" --json` for what grew and `{cli} wins --json` for what can be cleared. They read a saved scan, so there is no need to run du.\n\n\
+         Start with `{cli} report {mount} --json`, then `{cli} changes {mount} --json` for what grew and `{cli} wins --json` for what can be cleared. They read a saved scan, so there is no need to run du.\n\n\
          Only look. Do not delete, move or change anything. Show me a table of the biggest items with their size, what they are, whether they are safe to clear, and what grew recently. End with the cleanups you recommend, largest first.",
         report.name,
         human(report.free),
         human(report.total),
-        report.mount,
-        report.mount,
+        mount = quote(&report.mount),
     )
 }
 
@@ -72,6 +89,13 @@ pub fn link(prompt: &str, settings: &Settings) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn names_stay_one_word_in_a_shell() {
+        assert_eq!(quote("/a b/$(x)"), "'/a b/$(x)'");
+        assert_eq!(quote("/it's"), r"'/it'\''s'");
+    }
 
     #[test]
     fn links_escape_the_prompt() {

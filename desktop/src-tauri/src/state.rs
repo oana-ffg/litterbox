@@ -75,8 +75,8 @@ impl App {
     }
 
     /// The newest scan of a drive, or `None` when it was never scanned.
-    pub fn explained(&self, mount: &str) -> Result<Option<Arc<Explained>>> {
-        let Some(scanned_at) = snapshot::history(&self.store, mount)?.pop() else {
+    pub fn explained(&self, volume: &Volume) -> Result<Option<Arc<Explained>>> {
+        let Some(scanned_at) = snapshot::history(&self.store, volume)?.pop() else {
             return Ok(None);
         };
         // Agents add notes and scan from the command line, so the files decide what is current.
@@ -84,14 +84,14 @@ impl App {
             .and_then(|data| data.modified())
             .ok();
         let mut cache = lock(&self.explained);
-        if let Some(known) = cache.get(mount)
+        if let Some(known) = cache.get(&volume.id)
             && known.scanned_at == scanned_at
             && known.notes_changed == notes_changed
         {
             return Ok(Some(Arc::clone(known)));
         }
         let knowledge = Knowledge::load(&self.store)?;
-        let snapshot = snapshot::load(&self.store, mount, scanned_at)?;
+        let snapshot = snapshot::load(&self.store, volume, scanned_at)?;
         let view = View::new(snapshot, &knowledge);
         let explained = Arc::new(Explained {
             view,
@@ -99,7 +99,7 @@ impl App {
             scanned_at,
             notes_changed,
         });
-        cache.insert(mount.into(), Arc::clone(&explained));
+        cache.insert(volume.id.clone(), Arc::clone(&explained));
         Ok(Some(explained))
     }
 
@@ -108,7 +108,7 @@ impl App {
         let volumes = volumes::list()?;
         volumes
             .iter()
-            .filter_map(|volume| self.explained(&volume.mount).transpose())
+            .filter_map(|volume| self.explained(volume).transpose())
             .collect()
     }
 }

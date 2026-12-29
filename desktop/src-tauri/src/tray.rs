@@ -63,7 +63,7 @@ pub fn create(app: &AppHandle) -> Result<()> {
 fn scan(app: &AppHandle) -> Result<()> {
     let volumes = volumes::list()?;
     let volume = state::startup(&volumes).context("Cannot find the startup drive")?;
-    scanner::start(app, volume, false, |app, _| monitor::wake_up(app))
+    scanner::start(app, volume, false, monitor::wake_up)
 }
 
 /// Puts free space in the tooltip, and next to the icon when a drive is low.

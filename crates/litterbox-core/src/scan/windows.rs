@@ -1,6 +1,6 @@
 //! Directory listing through `GetFileInformationByHandleEx`, which returns allocated sizes and
 //! file IDs without opening each file, so OneDrive placeholders are never downloaded.
-use super::{Entry, FileEntry, Shared};
+use super::{Contents, Entry, FileEntry, Shared};
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -121,19 +121,23 @@ fn entry(info: &FILE_ID_BOTH_DIR_INFO, name: Box<str>) -> Entry {
         // For reparse points this field holds the reparse tag. Junctions and mounted volumes
         // would count files that belong elsewhere.
         let foreign = has(FILE_ATTRIBUTE_REPARSE_POINT) && !is_cloud_tag(info.EaSize);
-        return Entry::Directory {
-            name,
-            enter: !foreign && !has(FILE_ATTRIBUTE_RECALL_ON_OPEN),
+        let contents = if foreign {
+            Contents::Link
+        } else if has(FILE_ATTRIBUTE_RECALL_ON_OPEN) {
+            Contents::Elsewhere
+        } else {
+            Contents::Here
         };
+        return Entry::Directory { name, contents };
     }
     let allocated = info.AllocationSize.max(0) as u64;
     // Listings do not say whether a file has other hard links, so every file carries its ID and
     // the shared-block pass finds the pairs. Unknown membership counts as complete.
     let shared = (allocated > 0).then_some(Shared {
-        group: info.FileId as u64,
-        clone: false,
-        members: 0,
-        private: 0,
+        inode: info.FileId as u64,
+        links: 0,
+        private: allocated,
+        clone: None,
     });
     Entry::File(FileEntry {
         name,
@@ -143,7 +147,12 @@ fn entry(info: &FILE_ID_BOTH_DIR_INFO, name: Box<str>) -> Entry {
     })
 }
 
-pub(super) fn prepare_process(background: bool) -> io::Result<()> {
+/// Listing folders never downloads anything on Windows.
+pub(super) fn never_download() -> io::Result<()> {
+    Ok(())
+}
+
+pub(super) fn set_priority(background: bool) -> io::Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
     // Windows rejects entering or leaving background mode twice.
     static BACKGROUND: AtomicBool = AtomicBool::new(false);

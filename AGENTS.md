@@ -11,6 +11,8 @@ Disk space app for macOS and Windows. Read `README.md` for what it does.
 - This app deletes files. A catalog rule may only be `safe` when its owner recreates the contents
   without help. Everything uncertain is `check`, which always goes to the Trash.
 - Never delete a path that did not come from a scan's report, and never follow links.
+- Scans get old. Whatever is deleted must be recognised again right before that, by the evidence
+  that made it an item: its place or its contents.
 - Every change must work on both systems. Windows code does not compile on a Mac, so check it on
   Windows or in CI.
 - Test with folders you created. Never test cleaning on real data.

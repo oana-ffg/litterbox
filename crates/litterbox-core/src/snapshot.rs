@@ -18,7 +18,7 @@ use std::{
 
 const VERSION: u32 = 1;
 /// Smaller folders only count towards the folder they are in.
-const SMALLEST: u64 = 4 << 20;
+pub(crate) const SMALLEST: u64 = 4 << 20;
 const DAILY: i64 = 14;
 const WEEKLY: i64 = 12;
 
@@ -61,7 +61,7 @@ pub fn take(
     let tree = scan::scan(&options, progress)?.prune(SMALLEST);
     let volume = crate::volumes::list()?
         .into_iter()
-        .find(|now| now.mount == volume.mount)
+        .find(|now| (&now.id, &now.mount) == (&volume.id, &volume.mount))
         .with_context(|| format!("{} was disconnected during the scan", volume.name))?;
     let finished = crate::now();
     Ok(Snapshot {
@@ -128,19 +128,13 @@ impl Snapshot {
     }
 }
 
-fn folder(store: &Store, mount: &str) -> PathBuf {
-    let name = mount
-        .trim_start_matches("/Volumes/")
-        .trim_end_matches(['\\', ':']);
-    let name = name.replace(['/', '\\', ':'], "_");
-    store
-        .path("snapshots")
-        .join(if name == "_" { "startup" } else { &name })
+fn folder(store: &Store, volume: &Volume) -> PathBuf {
+    store.path("snapshots").join(&volume.id)
 }
 
 /// Finish times of the saved scans of a drive, oldest first.
-pub fn history(store: &Store, mount: &str) -> Result<Vec<i64>> {
-    let folder = folder(store, mount);
+pub fn history(store: &Store, volume: &Volume) -> Result<Vec<i64>> {
+    let folder = folder(store, volume);
     let entries = match fs::read_dir(&folder) {
         Ok(entries) => entries,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -160,8 +154,8 @@ pub fn history(store: &Store, mount: &str) -> Result<Vec<i64>> {
     Ok(times)
 }
 
-pub fn load(store: &Store, mount: &str, finished: i64) -> Result<Snapshot> {
-    let path = folder(store, mount).join(format!("{finished}.json.gz"));
+pub fn load(store: &Store, volume: &Volume, finished: i64) -> Result<Snapshot> {
+    let path = folder(store, volume).join(format!("{finished}.json.gz"));
     let file = File::open(&path).with_context(|| format!("Cannot open {}", path.display()))?;
     let snapshot: Snapshot = serde_json::from_reader(BufReader::new(GzDecoder::new(file)))
         .with_context(|| format!("{} is damaged. Scan again to replace it", path.display()))?;
@@ -173,14 +167,14 @@ pub fn load(store: &Store, mount: &str, finished: i64) -> Result<Snapshot> {
     Ok(snapshot)
 }
 
-pub fn latest(store: &Store, mount: &str) -> Result<Option<Snapshot>> {
-    let last = history(store, mount)?.pop();
-    last.map(|finished| load(store, mount, finished))
+pub fn latest(store: &Store, volume: &Volume) -> Result<Option<Snapshot>> {
+    let last = history(store, volume)?.pop();
+    last.map(|finished| load(store, volume, finished))
         .transpose()
 }
 
 pub fn save(store: &Store, snapshot: &Snapshot) -> Result<()> {
-    let folder = folder(store, &snapshot.volume.mount);
+    let folder = folder(store, &snapshot.volume);
     fs::create_dir_all(&folder).with_context(|| format!("Cannot create {}", folder.display()))?;
     let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
     serde_json::to_writer(&mut encoder, snapshot)?;
@@ -188,7 +182,7 @@ pub fn save(store: &Store, snapshot: &Snapshot) -> Result<()> {
         &folder.join(format!("{}.json.gz", snapshot.finished)),
         &encoder.finish()?,
     )?;
-    let times = history(store, &snapshot.volume.mount)?;
+    let times = history(store, &snapshot.volume)?;
     let kept = keep(&times, snapshot.finished);
     for time in times.iter().filter(|time| !kept.contains(time)) {
         let path = folder.join(format!("{time}.json.gz"));

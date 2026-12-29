@@ -57,6 +57,7 @@ pub struct Rule {
     os: Option<System>,
     path: Option<String>,
     folder: Option<String>,
+    /// What must be in the folder or its parent. `|` separates alternatives.
     #[serde(default)]
     needs: Vec<String>,
     #[serde(default)]
@@ -140,6 +141,8 @@ struct Pattern {
     names: Vec<Name>,
     /// Literal characters; the more specific of two matching patterns wins.
     weight: usize,
+    /// Leads to where a link points. That may be anything, so it is explained but never cleared.
+    relocated: bool,
 }
 struct Folder {
     rule: usize,
@@ -160,6 +163,7 @@ pub struct Catalog {
 pub struct Match {
     pub rule: usize,
     captures: Captures,
+    pub relocated: bool,
 }
 impl Match {
     pub fn capture(&self, name: &str) -> Option<&str> {
@@ -232,7 +236,8 @@ impl Catalog {
             let Some(path) = expand(path, places) else {
                 continue;
             };
-            for path in [Some(path.clone()), relocated(&path)].into_iter().flatten() {
+            let moved = relocated(&path).map(|path| (path, true));
+            for (path, relocated) in [Some((path, false)), moved].into_iter().flatten() {
                 let mut names: Vec<Name> = places.split(&path).map(parse_name).collect();
                 if rule.os == Some(System::Windows) {
                     names.insert(0, vec![Part::Any(None)]);
@@ -252,6 +257,7 @@ impl Catalog {
                     rule: index,
                     names,
                     weight,
+                    relocated,
                 });
             }
         }
@@ -268,6 +274,7 @@ impl Catalog {
         Match {
             rule: self.by_id[id],
             captures: Vec::new(),
+            relocated: false,
         }
     }
 
@@ -316,7 +323,12 @@ impl Catalog {
             .map(|state| Match {
                 rule: self.patterns[state.pattern].rule,
                 captures: state.captures.clone(),
+                relocated: self.patterns[state.pattern].relocated,
             })
+    }
+
+    pub fn rule(&self, id: &str) -> Option<&Rule> {
+        self.by_id.get(id).map(|index| &self.rules[*index])
     }
 }
 
@@ -351,13 +363,15 @@ impl Walk<'_> {
         let node = &self.tree.dirs[dir as usize];
         self.catalog.folders.iter().find_map(|folder| {
             let rule = &self.catalog.rules[folder.rule];
+            let parent = &self.tree.dirs[node.parent as usize];
             let fits = matches(&folder.name, &node.name, &mut Vec::new())
-                && (rule.needs.is_empty()
-                    || rule.needs.iter().any(|need| meets(self.tree, node, need)));
+                && (!rule.needs.iter().any(|need| need == STEAM) || in_steam(self.tree, parent))
+                && rule.fits(node.markers, parent.markers);
             fits.then(|| {
                 let mut found = Match {
                     rule: folder.rule,
                     captures: Vec::new(),
+                    relocated: false,
                 };
                 found.set("name", node.name.to_string());
                 found.set("project", project(self.tree, dir));
@@ -367,14 +381,15 @@ impl Walk<'_> {
     }
 }
 
-fn marker(name: &str) -> Option<u8> {
+fn marker(name: &str) -> Option<u16> {
     Some(match name {
         "git" => markers::GIT,
-        "cargo" => markers::CARGO,
         "node" => markers::NODE,
+        "node-installed" => markers::NODE_INSTALLED,
         "venv" => markers::VENV,
         "cache-tag" => markers::CACHE_TAG,
         "dotnet" => markers::DOTNET,
+        "dotnet-assets" => markers::DOTNET_ASSETS,
         "rustc" => markers::RUSTC,
         "swift" => markers::SWIFT,
         _ => return None,
@@ -383,23 +398,39 @@ fn marker(name: &str) -> Option<u8> {
 const STEAM: &str = "parent:steam-common";
 fn known_need(need: &str) -> bool {
     need == STEAM
-        || need.split_once(':').is_some_and(|(place, name)| {
-            ["self", "parent"].contains(&place) && marker(name).is_some()
+        || need.split('|').all(|need| {
+            need.split_once(':').is_some_and(|(place, name)| {
+                ["self", "parent"].contains(&place) && marker(name).is_some()
+            })
         })
 }
-fn meets(tree: &Tree, node: &Dir, need: &str) -> bool {
-    let parent = &tree.dirs[node.parent as usize];
-    if need == STEAM {
-        return parent.name.eq_ignore_ascii_case("common")
-            && tree.dirs[parent.parent as usize]
-                .name
-                .eq_ignore_ascii_case("steamapps");
+fn in_steam(tree: &Tree, parent: &Dir) -> bool {
+    // The top folder of the drive has no parent.
+    let library = tree.dirs.get(parent.parent as usize);
+    parent.name.eq_ignore_ascii_case("common")
+        && library.is_some_and(|library| library.name.eq_ignore_ascii_case("steamapps"))
+}
+
+impl Rule {
+    /// Whether the rule recognises folders by what is in and around them, anywhere on the drive.
+    pub fn by_contents(&self) -> bool {
+        self.folder.is_some()
     }
-    let Some((place, name)) = need.split_once(':') else {
-        return false;
-    };
-    let folder = if place == "self" { node } else { parent };
-    marker(name).is_some_and(|marker| folder.markers & marker != 0)
+    /// Whether a folder with these [`markers`] is what the rule describes. Must hold when the
+    /// folder is scanned and again when it is cleared.
+    pub fn fits(&self, own: u16, parent: u16) -> bool {
+        // Tools can be told to build into the project itself.
+        if self.clear.is_some() && own & markers::PROJECT != 0 {
+            return false;
+        }
+        self.needs.iter().filter(|need| *need != STEAM).all(|need| {
+            need.split('|').any(|need| match need.split_once(':') {
+                Some(("self", name)) => marker(name).is_some_and(|marker| own & marker != 0),
+                Some((_, name)) => marker(name).is_some_and(|marker| parent & marker != 0),
+                None => false,
+            })
+        })
+    }
 }
 
 /// Names that say nothing about the project.

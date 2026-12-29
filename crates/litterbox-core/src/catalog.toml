@@ -6,19 +6,20 @@
 #          a Windows path means any drive.
 # os       mac or windows, for paths that start at the top of a drive.
 # folder   Alternative to `path`: a folder name that counts anywhere outside apps, caches and
-#          system folders. `needs` lists contents of the folder (self:) or its parent (parent:);
-#          one of them must be there. The first rule that fits wins.
+#          system folders. `needs` lists contents of the folder (self:) or its parent (parent:).
+#          All of them must be there; `|` separates alternatives. The first rule that fits wins.
 # file     True when the rule names a file.
 # owner    Who created it. `{app}` and `{project}` are filled in.
 # kind     cache, build, history, app, download, trash, system, project, personal, model, vm, game
-# safety   safe    LitterBox may delete it; the owner downloads or rebuilds it.
+# safety   safe    LitterBox may delete it; the owner downloads or rebuilds it without being asked.
 #          check   Worth a look. It can go to the Trash after a review.
 #          keep    Personal data or data an app needs. LitterBox never removes it.
 #          system  Managed by the operating system.
 # clear    contents  Delete what is inside and keep the folder.
 #          delete    Delete the folder.
 #          trash     Move it to the Trash.
-#          [command] Run the owner's own cleanup command.
+#          [command] Run the owner's own cleanup command. `{path}` pins it to this folder, and
+#                    NAME=value in front of the program sets a variable.
 # quiet_days  Suggest it only when nothing inside changed for this many days.
 # running  Processes that must be closed first.
 # effect   What happens after clearing it.
@@ -263,7 +264,7 @@ owner = "uv (Python)"
 title = "Package cache"
 kind = "cache"
 safety = "safe"
-clear = ["uv", "cache", "clean"]
+clear = ["uv", "cache", "clean", "--cache-dir", "{path}"]
 running = ["uv"]
 what = "Python packages uv downloaded. Projects often share these files, so clearing it can free less than its size."
 effect = "uv downloads packages again the next time a project needs them."
@@ -275,7 +276,7 @@ owner = "uv (Python)"
 title = "Package cache"
 kind = "cache"
 safety = "safe"
-clear = ["uv", "cache", "clean"]
+clear = ["uv", "cache", "clean", "--cache-dir", "{path}"]
 running = ["uv"]
 what = "Python packages uv downloaded."
 effect = "uv downloads packages again the next time a project needs them."
@@ -342,7 +343,7 @@ owner = "pnpm"
 title = "Package store"
 kind = "cache"
 safety = "safe"
-clear = ["pnpm", "store", "prune"]
+clear = ["pnpm", "store", "prune", "--store-dir", "{path}"]
 what = "Packages shared by every pnpm project on this drive. Only packages no project uses can be cleared."
 effect = "Unused packages are downloaded again if a project needs them later."
 
@@ -353,7 +354,7 @@ owner = "pnpm"
 title = "Package store"
 kind = "cache"
 safety = "safe"
-clear = ["pnpm", "store", "prune"]
+clear = ["pnpm", "store", "prune", "--store-dir", "{path}"]
 what = "Packages shared by every pnpm project on this drive. Only packages no project uses can be cleared."
 effect = "Unused packages are downloaded again if a project needs them later."
 
@@ -419,8 +420,8 @@ path = "~/Library/Caches/ms-playwright"
 owner = "Playwright"
 title = "Test browsers"
 kind = "cache"
-safety = "safe"
-clear = "contents"
+safety = "check"
+clear = "trash"
 what = "Complete copies of Chromium, Firefox and WebKit for browser tests. Each Playwright version brings its own set."
 effect = "Tests fail until `npx playwright install` downloads the browsers again."
 
@@ -430,8 +431,8 @@ path = "%LOCALAPPDATA%/ms-playwright"
 owner = "Playwright"
 title = "Test browsers"
 kind = "cache"
-safety = "safe"
-clear = "contents"
+safety = "check"
+clear = "trash"
 what = "Complete copies of Chromium, Firefox and WebKit for browser tests. Each Playwright version brings its own set."
 effect = "Tests fail until `npx playwright install` downloads the browsers again."
 
@@ -441,8 +442,8 @@ path = "~/.cache/puppeteer"
 owner = "Puppeteer"
 title = "Test browsers"
 kind = "cache"
-safety = "safe"
-clear = "contents"
+safety = "check"
+clear = "trash"
 what = "Copies of Chrome that Puppeteer downloaded."
 effect = "Puppeteer needs to download Chrome again."
 
@@ -498,7 +499,7 @@ owner = "Go"
 title = "Module cache"
 kind = "cache"
 safety = "safe"
-clear = ["go", "clean", "-modcache"]
+clear = ["GOMODCACHE={path}", "go", "clean", "-modcache"]
 what = "Go packages that were downloaded."
 effect = "Go downloads them again on the next build."
 
@@ -690,7 +691,7 @@ tip = "Remove versions you no longer test in Xcode under Settings > Components."
 [[rule]]
 id = "build.cargo"
 folder = "*"
-needs = ["self:rustc"]
+needs = ["self:rustc", "self:cache-tag"]
 owner = "Code projects"
 title = "Rust build output: {project}"
 kind = "build"
@@ -699,20 +700,20 @@ clear = "delete"
 quiet_days = 3
 running = ["cargo", "rustc"]
 what = "Compiled Rust code. It is often several GB per project."
-effect = "The next build starts from scratch."
+effect = "The next build starts from scratch. Programs you start straight from this folder are gone until then."
 
 [[rule]]
 id = "build.node"
 folder = "node_modules"
-needs = ["parent:node", "parent:git"]
+needs = ["parent:node|self:node-installed"]
 owner = "Code projects"
 title = "Node packages: {project}"
 kind = "build"
-safety = "safe"
-clear = "delete"
+safety = "check"
+clear = "trash"
 quiet_days = 14
 what = "Packages installed for one JavaScript project."
-effect = "Run the project's install command before using it again."
+effect = "Nothing in the project runs until you use its install command again. That includes scripts that run on a schedule."
 
 [[rule]]
 id = "build.venv"
@@ -730,7 +731,7 @@ effect = "The project cannot run until its environment is created again."
 [[rule]]
 id = "build.dotnet"
 folder = "obj"
-needs = ["parent:dotnet"]
+needs = ["parent:dotnet", "self:dotnet-assets"]
 owner = "Code projects"
 title = ".NET build files: {project}"
 kind = "build"
@@ -761,8 +762,8 @@ needs = ["parent:swift"]
 owner = "Code projects"
 title = "Swift build output: {project}"
 kind = "build"
-safety = "safe"
-clear = "delete"
+safety = "check"
+clear = "trash"
 quiet_days = 3
 running = ["swift-build", "xcodebuild"]
 what = "Compiled code of a Swift package."
@@ -1175,11 +1176,11 @@ path = "%LOCALAPPDATA%/Temp/{name}"
 owner = "Windows"
 title = "Temporary files"
 kind = "cache"
-safety = "safe"
-clear = "delete"
+safety = "check"
+clear = "trash"
 quiet_days = 7
 what = "Working files that programs left behind."
-effect = "Nothing, once the programs that made them have finished."
+effect = "Nothing, once the programs that made them have finished. Some people and agents keep work here, so look first."
 
 [[rule]]
 id = "win.crashdumps"

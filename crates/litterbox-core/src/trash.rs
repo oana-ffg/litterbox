@@ -1,8 +1,18 @@
 //! The Trash on macOS and the Recycle Bin on Windows. Every drive has its own.
-use crate::{cleanup::Outcome, volumes::Volume};
-use anyhow::{Context, Result};
-use serde::Serialize;
-use std::path::Path;
+#[cfg(windows)]
+mod recycle;
+
+use crate::{
+    cleanup::{Outcome, ensure_plain, inspect},
+    volumes::Volume,
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Trashed {
@@ -15,53 +25,104 @@ pub struct Trashed {
     pub trashed_at: i64,
 }
 
+/// A thing in the Trash that somebody looked at and chose to delete.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Choice {
+    pub path: String,
+    /// Tells it apart from something with the same name that was thrown away later.
+    pub trashed_at: i64,
+}
+
 /// Moves a file or folder to the Trash of the drive it is on.
 pub fn put(path: &Path) -> Result<()> {
     platform::put(path).with_context(|| format!("Cannot move {} to the Trash", path.display()))
 }
 
+/// The folder with your own Trash on a drive, or `None` when nothing was thrown away there yet.
+fn folder(volume: &Volume) -> Result<Option<PathBuf>> {
+    let folder = platform::folder(volume)?;
+    match fs::symlink_metadata(&folder) {
+        Ok(_) => {
+            ensure_plain(&folder).context("It is a link to another folder")?;
+            Ok(Some(folder))
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).context(folder.display().to_string()),
+    }
+}
+
 /// What is in a drive's Trash, newest first.
 pub fn list(volume: &Volume) -> Result<Vec<Trashed>> {
-    let mut items = platform::list(volume)
-        .with_context(|| format!("Cannot open the Trash on {}", volume.name))?;
+    let list = || match folder(volume)? {
+        Some(folder) => platform::list(&folder),
+        None => Ok(Vec::new()),
+    };
+    let mut items = list().with_context(|| format!("Cannot open the Trash on {}", volume.name))?;
     items.sort_by_key(|item| std::cmp::Reverse(item.trashed_at));
     Ok(items)
 }
 
-/// Permanently deletes items that [`list`] returned.
-pub fn purge(volume: &Volume, paths: &[String]) -> Result<Vec<Outcome>> {
-    let items = list(volume)?;
-    let outcomes = paths
+/// Permanently deletes things that [`list`] returned.
+pub fn purge(volume: &Volume, choices: &[Choice]) -> Vec<Outcome> {
+    let outcomes = choices
         .iter()
-        .map(|path| match items.iter().find(|item| item.path == *path) {
-            Some(item) => {
-                let result = platform::purge(Path::new(&item.path));
-                Outcome {
-                    path: path.clone(),
-                    title: item.name.clone(),
-                    freed: if result.is_ok() { item.size } else { 0 },
-                    error: result.err().map(|error| format!("{error:#}")),
-                }
+        .map(|choice| {
+            let path = Path::new(&choice.path);
+            let title = path.file_name().unwrap_or_default().to_string_lossy();
+            match purge_one(volume, path, choice.trashed_at) {
+                Ok((freed, error)) => Outcome {
+                    path: choice.path.clone(),
+                    title: title.into(),
+                    freed,
+                    error: error.map(|error| format!("{error:#}")),
+                    ..Outcome::default()
+                },
+                Err(error) => Outcome::failed(&choice.path, &title, &error),
             }
-            None => Outcome {
-                path: path.clone(),
-                title: path.clone(),
-                freed: 0,
-                error: Some("It is no longer in the Trash".into()),
-            },
         })
         .collect();
     platform::changed();
-    Ok(outcomes)
+    outcomes
 }
 
-fn delete(path: &Path) -> Result<()> {
-    if std::fs::symlink_metadata(path)?.is_dir() {
-        std::fs::remove_dir_all(path)?;
-    } else {
-        std::fs::remove_file(path)?;
+/// Returns the bytes it freed, and what went wrong after it started. An error means that nothing
+/// was touched.
+fn purge_one(
+    volume: &Volume,
+    path: &Path,
+    trashed_at: i64,
+) -> Result<(u64, Option<anyhow::Error>)> {
+    let folder = folder(volume)?;
+    ensure!(
+        folder.is_some() && path.parent() == folder.as_deref(),
+        "It is not in the Trash on {}",
+        volume.name
+    );
+    let kind = match fs::symlink_metadata(path) {
+        Ok(data) => data.file_type(),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            anyhow::bail!("It is no longer in the Trash")
+        }
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        platform::trashed_at(path)? == trashed_at,
+        "Something else with this name was thrown away since. Look at the Trash again"
+    );
+    if !kind.is_dir() {
+        let size = platform::file_size(path)?;
+        fs::remove_file(path)?;
+        return Ok((size, platform::forget(path).err()));
     }
-    Ok(())
+    let size = inspect(path)?.dirs[0].freeable;
+    let result = fs::remove_dir_all(path)
+        .context("Cannot delete everything in it")
+        .and_then(|()| platform::forget(path));
+    let left = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => 0,
+        _ => inspect(path)?.dirs[0].freeable,
+    };
+    Ok((size.saturating_sub(left), result.err()))
 }
 
 #[cfg(target_os = "macos")]
@@ -71,10 +132,7 @@ mod platform {
     use objc2_foundation::{NSFileManager, NSString, NSURL};
     use std::{
         collections::HashMap,
-        fs,
-        io::ErrorKind,
         os::unix::{ffi::OsStrExt, fs::MetadataExt},
-        path::PathBuf,
     };
 
     pub fn put(path: &Path) -> Result<()> {
@@ -85,7 +143,7 @@ mod platform {
             .map_err(|error| anyhow::anyhow!("{}", error.localizedDescription()))
     }
 
-    fn folder(volume: &Volume) -> Result<PathBuf> {
+    pub fn folder(volume: &Volume) -> Result<PathBuf> {
         if volume.mount == "/" {
             return Ok(std::env::home_dir()
                 .context("Cannot find your home folder")?
@@ -96,12 +154,9 @@ mod platform {
         Ok(Path::new(&volume.mount).join(".Trashes").join(user))
     }
 
-    pub fn list(volume: &Volume) -> Result<Vec<Trashed>> {
-        let folder = folder(volume)?;
-        let entries = match fs::read_dir(&folder) {
+    pub fn list(folder: &Path) -> Result<Vec<Trashed>> {
+        let entries = match fs::read_dir(folder) {
             Ok(entries) => entries,
-            // The folder appears when something is first thrown away.
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) if error.kind() == ErrorKind::PermissionDenied => {
                 anyhow::bail!(
                     "macOS does not allow it. Give LitterBox Full Disk Access in System Settings"
@@ -110,7 +165,7 @@ mod platform {
             Err(error) => return Err(error.into()),
         };
         let options = Options {
-            root: &folder,
+            root: folder,
             background: false,
             private: &[],
             extra: &[],
@@ -133,10 +188,10 @@ mod platform {
             let path = entry.path();
             let size = match sizes.get(name.as_str()) {
                 Some(size) => *size,
-                None => fs::symlink_metadata(&path)?.blocks() * 512,
+                None => file_size(&path)?,
             };
             items.push(Trashed {
-                trashed_at: added(&path)?,
+                trashed_at: trashed_at(&path)?,
                 path: path.to_string_lossy().into_owned(),
                 name,
                 original: None,
@@ -147,7 +202,7 @@ mod platform {
     }
 
     /// When Finder put the item in its current folder.
-    fn added(path: &Path) -> Result<i64> {
+    pub fn trashed_at(path: &Path) -> Result<i64> {
         #[repr(C, packed(4))]
         struct Reply {
             length: u32,
@@ -175,8 +230,12 @@ mod platform {
         Ok(added.tv_sec)
     }
 
-    pub fn purge(path: &Path) -> Result<()> {
-        delete(path)
+    pub fn file_size(path: &Path) -> Result<u64> {
+        Ok(fs::symlink_metadata(path)?.blocks() * 512)
+    }
+    /// Only Windows keeps a separate record of each item.
+    pub fn forget(_: &Path) -> Result<()> {
+        Ok(())
     }
     pub fn changed() {}
 }
@@ -184,7 +243,7 @@ mod platform {
 #[cfg(windows)]
 mod platform {
     use super::*;
-    use std::{fs, io::ErrorKind, os::windows::ffi::OsStrExt, path::PathBuf, ptr::null_mut};
+    use std::ptr::null_mut;
     use windows_sys::Win32::{
         Foundation::{CloseHandle, LocalFree},
         Security::{
@@ -192,10 +251,6 @@ mod platform {
             TokenUser,
         },
         System::Threading::{GetCurrentProcess, OpenProcessToken},
-        UI::Shell::{
-            FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING,
-            SHFILEOPSTRUCTW, SHFileOperationW,
-        },
     };
 
     // The import library that comes with the Windows SDK leaves this function out.
@@ -204,21 +259,12 @@ mod platform {
         fn SHUpdateRecycleBinIcon();
     }
 
-    pub fn put(path: &Path) -> Result<()> {
-        // The list of names ends with an extra null.
-        let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
-        // SAFETY: plain data for which zero is valid.
-        let mut operation: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
-        operation.wFunc = FO_DELETE;
-        operation.pFrom = from.as_ptr();
-        // Windows asks first if something is too big for the Recycle Bin, instead of deleting it.
-        operation.fFlags =
-            (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_WANTNUKEWARNING) as u16;
-        // SAFETY: the structure and the names outlive the call.
-        let result = unsafe { SHFileOperationW(&mut operation) };
-        anyhow::ensure!(result == 0, "Windows reported error {result:#x}");
-        anyhow::ensure!(operation.fAnyOperationsAborted == 0, "It was cancelled");
-        Ok(())
+    pub use super::recycle::put;
+
+    pub fn folder(volume: &Volume) -> Result<PathBuf> {
+        Ok(Path::new(&volume.mount)
+            .join("$Recycle.Bin")
+            .join(user_id()?))
     }
 
     fn user_id() -> Result<String> {
@@ -254,34 +300,56 @@ mod platform {
         }
     }
 
-    pub fn list(volume: &Volume) -> Result<Vec<Trashed>> {
-        let folder = PathBuf::from(&volume.mount)
-            .join("$Recycle.Bin")
-            .join(user_id()?);
-        let entries = match fs::read_dir(&folder) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+    /// Each item is a pair: $R is the thing itself, $I holds its details.
+    fn details_file(path: &Path) -> Result<PathBuf> {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("$R"))
+            .context("It is not a Recycle Bin item")?;
+        Ok(path.with_file_name(format!("$I{name}")))
+    }
+
+    /// Size, time and original path, or `None` for an item that lost its details.
+    fn details(path: &Path) -> Result<Option<(u64, i64, String)>> {
+        let file = details_file(path)?;
+        match fs::symlink_metadata(&file) {
+            Ok(data) => ensure!(data.is_file(), "{} is not a file", file.display()),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
-        };
+        }
+        let details = super::parse_details(&fs::read(&file)?);
+        Ok(Some(details.with_context(|| {
+            format!("{} is damaged", file.display())
+        })?))
+    }
+
+    pub fn list(folder: &Path) -> Result<Vec<Trashed>> {
         let mut items = Vec::new();
-        for entry in entries {
+        for entry in fs::read_dir(folder)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            // Each item is a pair: $I holds the details, $R the contents.
-            let Some(suffix) = name.strip_prefix("$I") else {
-                continue;
-            };
-            let contents = folder.join(format!("$R{suffix}"));
-            if !contents.exists() {
+            if !name.starts_with("$R") {
                 continue;
             }
-            let details = fs::read(entry.path())?;
-            let (size, trashed_at, original) =
-                super::parse_details(&details).with_context(|| format!("{name} is damaged"))?;
+            let path = entry.path();
+            // Explorer does not show things without details, but they still use space.
+            let (size, trashed_at, original) = match details(&path)? {
+                Some((size, at, original)) => (size, at, Some(original)),
+                None if entry.file_type()?.is_dir() => {
+                    let size = inspect(&path).map_or(0, |tree| tree.dirs[0].size);
+                    (size, self::trashed_at(&path)?, None)
+                }
+                None => (file_size(&path)?, self::trashed_at(&path)?, None),
+            };
             items.push(Trashed {
-                path: contents.to_string_lossy().into_owned(),
-                name: original.rsplit('\\').next().unwrap_or(&original).into(),
-                original: Some(original),
+                path: path.to_string_lossy().into_owned(),
+                name: original
+                    .as_ref()
+                    .and_then(|original| original.rsplit('\\').next())
+                    .unwrap_or(&name)
+                    .into(),
+                original,
                 size,
                 trashed_at,
             });
@@ -289,14 +357,25 @@ mod platform {
         Ok(items)
     }
 
-    pub fn purge(path: &Path) -> Result<()> {
-        delete(path)?;
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .context("The name is not valid text")?;
-        let details = name.replacen("$R", "$I", 1);
-        fs::remove_file(path.with_file_name(details)).context("Cannot remove its Recycle Bin entry")
+    pub fn trashed_at(path: &Path) -> Result<i64> {
+        if let Some((_, at, _)) = details(path)? {
+            return Ok(at);
+        }
+        let modified = fs::symlink_metadata(path)?.modified()?;
+        Ok(modified.duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64)
+    }
+
+    pub fn file_size(path: &Path) -> Result<u64> {
+        Ok(fs::symlink_metadata(path)?.len())
+    }
+
+    pub fn forget(path: &Path) -> Result<()> {
+        match fs::remove_file(details_file(path)?) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                Err(error).context("Cannot remove its Recycle Bin entry")
+            }
+            _ => Ok(()),
+        }
     }
 
     pub fn changed() {
@@ -332,6 +411,80 @@ fn parse_details(bytes: &[u8]) -> Option<(u64, i64, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    fn drive(mount: &Path) -> Volume {
+        Volume {
+            id: "test".into(),
+            mount: mount.to_string_lossy().into_owned(),
+            name: "Test".into(),
+            kind: crate::volumes::VolumeKind::Drive,
+            total: 0,
+            free: 0,
+            reserved: Vec::new(),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn deletes_only_what_was_chosen_in_the_trash() {
+        let temp = tempfile::tempdir().unwrap();
+        let mount = temp.path().canonicalize().unwrap();
+        let volume = drive(&mount);
+        assert!(list(&volume).unwrap().is_empty());
+        let trash = platform::folder(&volume).unwrap();
+        fs::create_dir_all(trash.join("folder")).unwrap();
+        fs::write(trash.join("folder/file"), vec![1; 100_000]).unwrap();
+        fs::write(trash.join("other"), "x").unwrap();
+        fs::write(mount.join("outside"), "x").unwrap();
+        let listed = list(&volume).unwrap();
+        let choice = |name: &str| {
+            let item = listed.iter().find(|item| item.name == name).unwrap();
+            Choice {
+                path: item.path.clone(),
+                trashed_at: item.trashed_at,
+            }
+        };
+        let outside = Choice {
+            path: mount.join("outside").to_string_lossy().into(),
+            ..choice("other")
+        };
+        let later = Choice {
+            trashed_at: 1,
+            ..choice("other")
+        };
+        let outcomes = purge(&volume, &[outside, later, choice("folder")]);
+        assert!(
+            outcomes[0]
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("not in the Trash")
+        );
+        assert!(
+            outcomes[1]
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("Something else")
+        );
+        assert!(outcomes[2].error.is_none() && outcomes[2].freed >= 100_000);
+        assert!(mount.join("outside").exists() && trash.join("other").exists());
+        assert!(!trash.join("folder").exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_linked_trash_is_left_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let mount = temp.path().canonicalize().unwrap();
+        let volume = drive(&mount);
+        let trash = platform::folder(&volume).unwrap();
+        let documents = mount.join("documents");
+        fs::create_dir_all(documents.join(trash.file_name().unwrap())).unwrap();
+        std::os::unix::fs::symlink(&documents, trash.parent().unwrap()).unwrap();
+        assert!(list(&volume).is_err());
+    }
 
     #[test]
     fn reads_recycle_bin_details() {

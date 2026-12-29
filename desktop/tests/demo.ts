@@ -227,7 +227,10 @@ export async function useDemo(page: Page, label = "main", answers: Record<string
     explain: explanation,
     take_request: null,
     ask: "copied",
-    clear: [{ path: wins[0].path, title: "Code projects", freed: 31.2 * GB, error: null }],
+    clear: [
+      { path: wins[0].path, title: "Code projects", freed: 31.2 * GB, trashed: 0, error: null },
+      { path: "/x", title: "Codex", freed: 0, trashed: 23.9 * GB, error: null },
+    ],
     ...answers,
   };
   await page.addInitScript(

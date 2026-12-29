@@ -1,6 +1,6 @@
 //! Directory listing through `getattrlistbulk`, which returns names, allocated sizes and APFS
 //! clone details for a whole directory in a few system calls and never downloads iCloud files.
-use super::{Entry, FileEntry, Shared};
+use super::{Clones, Contents, Entry, FileEntry, Shared};
 use std::{ffi::CString, io, os::fd::FromRawFd, path::Path};
 
 const CMN_NAME: u32 = 0x1;
@@ -97,6 +97,8 @@ impl Lister {
             fileattr: FILE_LINKCOUNT | FILE_ALLOCSIZE,
             forkattr: EXT_PRIVATESIZE | EXT_CLONEID | EXT_FLAGS | EXT_CLONE_REFCNT,
         };
+        // One bad entry must not hide the others.
+        let mut failed = None;
         loop {
             // SAFETY: the buffer is writable for BUFFER bytes and outlives the call.
             let count = unsafe {
@@ -116,7 +118,7 @@ impl Lister {
                 return Err(error);
             }
             if count == 0 {
-                return Ok(());
+                return failed.map_or(Ok(()), Err);
             }
             // SAFETY: the kernel initialised the buffer, which was zeroed before first use.
             let bytes = unsafe { std::slice::from_raw_parts(self.0.as_ptr().cast::<u8>(), BUFFER) };
@@ -129,8 +131,9 @@ impl Lister {
                     .ok_or_else(|| {
                         io::Error::other("macOS returned an invalid directory record")
                     })?;
-                if let Some(entry) = parse(record, device)? {
-                    out.push(entry);
+                match parse(record, device) {
+                    Ok(entry) => out.extend(entry),
+                    Err(error) => failed = Some(error),
                 }
                 offset += length;
             }
@@ -145,9 +148,13 @@ fn parse(bytes: &[u8], device: u64) -> io::Result<Option<Entry>> {
     let directory = record.u32()?;
     let file = record.u32()?;
     let extended = record.u32()?;
-    if common & CMN_ERROR != 0 && record.u32()? != 0 {
-        // The entry vanished or cannot be described; its parent was still listed.
-        return Ok(None);
+    if common & CMN_ERROR != 0 {
+        match record.u32()? as i32 {
+            0 => (),
+            // It was deleted during the scan.
+            libc::ENOENT => return Ok(None),
+            error => return Err(io::Error::from_raw_os_error(error)),
+        }
     }
     let mut name = "";
     if common & CMN_NAME != 0 {
@@ -191,7 +198,11 @@ fn parse(bytes: &[u8], device: u64) -> io::Result<Option<Entry>> {
         let mounted = directory & DIR_MOUNTSTATUS != 0 && record.u32()? != 0;
         return Ok(Some(Entry::Directory {
             name: name.into(),
-            enter: !mounted && entry_device == device && flags & SF_DATALESS == 0,
+            contents: if mounted || entry_device != device || flags & SF_DATALESS != 0 {
+                Contents::Elsewhere
+            } else {
+                Contents::Here
+            },
         }));
     }
     let links = if file & FILE_LINKCOUNT != 0 {
@@ -220,23 +231,16 @@ fn parse(bytes: &[u8], device: u64) -> io::Result<Option<Entry>> {
     } else {
         1
     };
-    let shared = if kind == VREG && links > 1 {
-        Some(Shared {
-            group: id,
-            clone: false,
-            members: links,
-            private: 0,
-        })
-    } else if kind == VREG && sharing && private < allocated {
-        Some(Shared {
-            group: clone,
-            clone: true,
+    let cloned = sharing && private < allocated;
+    let shared = (kind == VREG && (links > 1 || cloned)).then_some(Shared {
+        inode: id,
+        links,
+        private: if cloned { private } else { allocated },
+        clone: cloned.then_some(Clones {
+            id: clone,
             members: clones,
-            private,
-        })
-    } else {
-        None
-    };
+        }),
+    });
     Ok(Some(Entry::File(FileEntry {
         name: name.into(),
         allocated,
@@ -245,23 +249,28 @@ fn parse(bytes: &[u8], device: u64) -> io::Result<Option<Entry>> {
     })))
 }
 
-/// Reading metadata must never download iCloud files, and background scans yield the disk.
-pub(super) fn prepare_process(background: bool) -> io::Result<()> {
-    const TYPE_DISK: i32 = 0;
-    const TYPE_MATERIALIZE: i32 = 3;
-    const SCOPE_PROCESS: i32 = 0;
-    const DEFAULT: i32 = 0;
-    const UTILITY: i32 = 4;
-    const MATERIALIZE_OFF: i32 = 1;
+const SCOPE_PROCESS: i32 = 0;
+fn set_policy(kind: i32, policy: i32) -> io::Result<()> {
     unsafe extern "C" {
         fn setiopolicy_np(kind: i32, scope: i32, policy: i32) -> i32;
     }
-    let disk = if background { UTILITY } else { DEFAULT };
-    for (kind, policy) in [(TYPE_MATERIALIZE, MATERIALIZE_OFF), (TYPE_DISK, disk)] {
-        // SAFETY: plain integer arguments; the call only changes this process's I/O policy.
-        if unsafe { setiopolicy_np(kind, SCOPE_PROCESS, policy) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+    // SAFETY: plain integer arguments; the call only changes this process's I/O policy.
+    match unsafe { setiopolicy_np(kind, SCOPE_PROCESS, policy) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
     }
-    Ok(())
+}
+
+pub(super) fn never_download() -> io::Result<()> {
+    const TYPE_MATERIALIZE: i32 = 3;
+    const OFF: i32 = 1;
+    set_policy(TYPE_MATERIALIZE, OFF)
+}
+
+/// Background scans yield the disk.
+pub(super) fn set_priority(background: bool) -> io::Result<()> {
+    const TYPE_DISK: i32 = 0;
+    const DEFAULT: i32 = 0;
+    const UTILITY: i32 = 4;
+    set_policy(TYPE_DISK, if background { UTILITY } else { DEFAULT })
 }

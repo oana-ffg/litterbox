@@ -25,7 +25,7 @@
       report = null;
       return;
     }
-    void attempt(() => api.report(mount)).then((found) => {
+    void attempt(() => api.report(mount), "page").then((found) => {
       if (found && mount === drive.mount) report = found;
     });
   });

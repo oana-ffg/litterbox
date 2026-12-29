@@ -22,7 +22,7 @@ use serde::Serialize;
 use std::{
     path::Path,
     process::{Command, ExitCode},
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, Mutex, MutexGuard, Once, PoisonError, atomic::Ordering},
     time::Duration,
 };
 
@@ -156,7 +156,7 @@ impl Session {
         if fresh {
             scan(&self.store, volume, false, false)?;
         }
-        let snapshot = snapshot::latest(&self.store, &volume.mount)?.with_context(|| {
+        let snapshot = snapshot::latest(&self.store, volume)?.with_context(|| {
             format!(
                 "{} was never scanned. Run: litterbox scan \"{}\"",
                 volume.name, volume.mount
@@ -168,7 +168,7 @@ impl Session {
     fn views(&self, knowledge: &Knowledge, fresh: bool) -> Result<Vec<View>> {
         let mut views = Vec::new();
         for volume in &self.volumes {
-            if !snapshot::history(&self.store, &volume.mount)?.is_empty() {
+            if !snapshot::history(&self.store, volume)?.is_empty() {
                 views.push(self.view(volume, knowledge, fresh)?);
             }
         }
@@ -197,7 +197,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             let samples = alerts::samples(store)?;
             let mut drives = Vec::new();
             for volume in &context.volumes {
-                let history = samples.get(&volume.mount).map_or(&[][..], Vec::as_slice);
+                let history = samples.get(&volume.id).map_or(&[][..], Vec::as_slice);
                 drives.push(output::Status {
                     mount: &volume.mount,
                     name: &volume.name,
@@ -205,7 +205,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                     total: volume.total,
                     free: volume.free,
                     free_percent: volume.free_percent(),
-                    scanned_at: snapshot::history(store, &volume.mount)?.pop(),
+                    scanned_at: snapshot::history(store, volume)?.pop(),
                     days_until_10_percent: alerts::days_left(history, volume.total / 10),
                 });
             }
@@ -360,11 +360,38 @@ fn absolute(path: &str) -> Result<String> {
     })
 }
 
+/// The scan that Ctrl-C stops. Without one, Ctrl-C ends the program as usual.
+static SCANNING: Mutex<Option<Arc<Progress>>> = Mutex::new(None);
+
+struct Interruptible;
+impl Interruptible {
+    fn new(progress: &Arc<Progress>) -> Result<Self> {
+        static HANDLER: Once = Once::new();
+        let mut installed = Ok(());
+        HANDLER.call_once(|| {
+            installed = ctrlc::set_handler(|| match &*scanning() {
+                Some(progress) => progress.cancelled.store(true, Ordering::Relaxed),
+                None => std::process::exit(130),
+            });
+        });
+        installed.context("Cannot listen for Ctrl-C")?;
+        *scanning() = Some(Arc::clone(progress));
+        Ok(Self)
+    }
+}
+impl Drop for Interruptible {
+    fn drop(&mut self) {
+        *scanning() = None;
+    }
+}
+fn scanning() -> MutexGuard<'static, Option<Arc<Progress>>> {
+    SCANNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn scan(store: &Store, volume: &Volume, background: bool, lines: bool) -> Result<()> {
     let _busy = store.busy()?;
     let progress = Arc::new(Progress::default());
-    let cancelled = Arc::clone(&progress);
-    ctrlc::set_handler(move || cancelled.cancelled.store(true, Ordering::Relaxed))?;
+    let _interruptible = Interruptible::new(&progress)?;
     let places = litterbox_core::places::Places::current()?;
     let result = std::thread::scope(|scope| {
         let worker = scope.spawn(|| snapshot::take(volume, &places, background, &progress));
@@ -435,21 +462,12 @@ fn clean(
         }
         return Ok(ExitCode::SUCCESS);
     }
-    ensure!(
-        Settings::load(&context.store)?.agents_may_clean,
-        "Clearing from the command line is off in the app's settings. Use `litterbox open --select <paths>` to tick the items in the app for a person to clear"
-    );
-    if let Some(item) = known.iter().find(|item| !item.suggested) {
-        bail!(
-            "{} needs a person to check it first. Use `litterbox open --select` instead",
-            item.path
-        );
-    }
+    cleanup::agent_may_clear(&Settings::load(&context.store)?, &known)?;
     let _busy = context.store.busy()?;
     let mut outcomes = Vec::new();
     for (view, items) in &chosen {
-        let paths: Vec<String> = items.iter().map(|item| item.path.clone()).collect();
-        outcomes.extend(cleanup::clear(view, &paths, &knowledge, |_| ())?);
+        let choices: Vec<cleanup::Choice> = items.iter().map(|item| (*item).into()).collect();
+        outcomes.extend(cleanup::clear(view, &choices, &knowledge, |_| ()));
     }
     if cli.json {
         print_json(&outcomes)?

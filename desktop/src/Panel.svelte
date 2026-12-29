@@ -11,7 +11,9 @@
   const watched = $derived(overview?.drives.filter((drive) => drive.watched) ?? []);
   const ready = $derived(watched.reduce((total, drive) => total + drive.ready, 0));
   const trash = $derived(watched.reduce((total, drive) => total + drive.trash, 0));
-  const problems = $derived([session.error, ...Object.values(overview?.problems ?? {})]);
+  const problems = $derived([
+    ...new Set([...Object.values(session.errors), ...Object.values(overview?.problems ?? {})]),
+  ]);
 
   let height = $state(0);
   $effect(() => {
@@ -20,7 +22,7 @@
 </script>
 
 <div class="panel" bind:offsetHeight={height}>
-  {#each problems.filter(Boolean) as problem (problem)}<p class="bad" role="alert">
+  {#each problems as problem (problem)}<p class="bad" role="alert">
       {problem}
     </p>{/each}
   {#each watched as drive (drive.mount)}

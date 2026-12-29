@@ -3,12 +3,12 @@
   import { onMount } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import ItemDetails from "../components/ItemDetails.svelte";
-  import { api, type DriveTrash, type Outcome, type Win } from "../lib/api";
+  import { api, type DriveTrash, type Outcome, type Trashed, type Win } from "../lib/api";
   import { age, count, size } from "../lib/format";
   import {
     groupTrash,
     groupWins,
-    outermost,
+    plans,
     selectionTotals,
     type Group,
     type Section,
@@ -31,7 +31,9 @@
   const chosenTrash = new SvelteSet<string>();
   const open = new SvelteSet<string>();
   let details = $state<string | null>(null);
-  let confirming = $state<HTMLDialogElement | null>(null);
+  let dialog = $state<HTMLDialogElement | null>(null);
+  /** What the dialog asks about. Agents and scans can change the list behind it. */
+  let review = $state<{ items: Win[]; trash: (Trashed & { mount: string })[] } | null>(null);
   let working = $state(false);
   let cleared = $state(0);
   let results = $state<Outcome[] | null>(null);
@@ -40,7 +42,7 @@
   let applied: string[] | null | undefined;
 
   async function load() {
-    const found = await attempt(api.wins);
+    const found = await attempt(api.wins, "page");
     if (!found) return;
     const ready = new Set(found.filter((win) => !win.blocked).map((win) => win.path));
     if (applied === undefined || applied !== preselect) {
@@ -56,7 +58,7 @@
     wins = found;
   }
   async function loadTrash() {
-    trash = (await attempt(api.trash)) ?? trash;
+    trash = (await attempt(api.trash, "trash")) ?? trash;
     const present = new Set(trash?.flatMap((drive) => drive.items.map((item) => item.path)));
     for (const path of chosenTrash) if (!present.has(path)) chosenTrash.delete(path);
   }
@@ -94,10 +96,22 @@
   const picked = $derived((wins ?? []).filter((win) => chosen.has(win.path)));
   const totals = $derived(selectionTotals(picked));
   const pickedTrash = $derived(
-    trashGroups.flatMap((group) => group.items).filter((item) => chosenTrash.has(item.path)),
+    (trash ?? []).flatMap((drive) =>
+      drive.items
+        .filter((item) => chosenTrash.has(item.path))
+        .map((item) => ({ ...item, mount: drive.mount })),
+    ),
   );
-  const trashSize = $derived(pickedTrash.reduce((total, item) => total + item.size, 0));
-  const steps = $derived(outermost(picked).length);
+  const total = (items: { size: number }[]) => items.reduce((sum, item) => sum + item.size, 0);
+  const trashSize = $derived(total(pickedTrash));
+  const asked = $derived(selectionTotals(review?.items ?? []));
+  const askedTrash = $derived(review?.trash ?? []);
+  const steps = $derived(asked.deletedCount + asked.trashedCount);
+  const freeing = $derived(asked.deleted + total(askedTrash));
+  /** Says the most important thing that is about to happen. */
+  const verb = $derived(
+    freeing > 0 ? `Clear ${size(freeing)}` : `Move ${size(asked.trashed)} to the Trash`,
+  );
 
   const sum = (group: Group) => group.items.reduce((total, item) => total + item.freeable, 0);
   const trashSum = (group: TrashGroup) => group.items.reduce((total, item) => total + item.size, 0);
@@ -113,26 +127,27 @@
     if (!set.delete(path)) set.add(path);
   }
 
+  function ask() {
+    review = { items: $state.snapshot(picked) as Win[], trash: $state.snapshot(pickedTrash) };
+    dialog?.showModal();
+  }
   async function clear() {
-    confirming?.close();
+    dialog?.close();
+    if (!review) return;
     working = true;
     cleared = 0;
     results = null;
-    const perDrive = (trash ?? [])
-      .map((drive) => ({
-        mount: drive.mount,
-        paths: drive.items.map((item) => item.path).filter((path) => chosenTrash.has(path)),
-      }))
-      .filter((drive) => drive.paths.length > 0);
-    results = (await attempt(() => api.clear([...chosen], perDrive))) ?? null;
+    const { items, trash } = review;
+    results = (await attempt(() => api.clear(plans(items, trash)))) ?? null;
     working = false;
     if (results) {
-      chosen.clear();
-      chosenTrash.clear();
+      for (const { path } of items) chosen.delete(path);
+      for (const { path } of trash) chosenTrash.delete(path);
     }
   }
   const failed = $derived(results?.filter((result) => result.error) ?? []);
-  const freed = $derived(results?.reduce((total, result) => total + result.freed, 0) ?? 0);
+  const freed = $derived(results?.reduce((sum, result) => sum + result.freed, 0) ?? 0);
+  const trashed = $derived(results?.reduce((sum, result) => sum + result.trashed, 0) ?? 0);
 </script>
 
 {#snippet box(set: SvelteSet<string>, paths: string[], label: string)}
@@ -151,7 +166,10 @@
 
 {#if results}
   <div class="card result" role="status">
-    <strong>Cleared {size(freed)}.</strong>
+    <strong>Freed {size(freed)}.</strong>
+    {#if trashed}
+      <span>Moved {size(trashed)} to the Trash, where it uses space until you empty it.</span>
+    {/if}
     {#if failed.length}
       <span>{count(failed.length, "thing")} could not be cleared:</span>
       <ul>
@@ -334,42 +352,40 @@
     <button
       class="primary"
       disabled={working || session.scan !== null || (chosen.size === 0 && chosenTrash.size === 0)}
-      onclick={() => confirming?.showModal()}
+      onclick={ask}
     >
       Clear…
     </button>
   </footer>
 {/if}
 
-<dialog bind:this={confirming} aria-labelledby="confirm-title">
-  <h2 id="confirm-title">Clear {size(totals.deleted + totals.trashed + trashSize)}?</h2>
+<dialog bind:this={dialog} aria-labelledby="confirm-title">
+  <h2 id="confirm-title">{verb}?</h2>
   <ul class="plan">
-    {#if totals.deletedCount}
+    {#if asked.deletedCount}
       <li>
-        <strong>{size(totals.deleted)}</strong> of caches and build output in {count(
-          totals.deletedCount,
+        <strong>{size(asked.deleted)}</strong> of caches and build output in {count(
+          asked.deletedCount,
           "place",
         )} is deleted for good. It is rebuilt or downloaded when needed.
       </li>
     {/if}
-    {#if totals.trashedCount}
+    {#if asked.trashedCount}
       <li>
-        <strong>{size(totals.trashed)}</strong> in {count(totals.trashedCount, "folder")} moves to the
-        Trash. It uses space until you empty the Trash.
+        <strong>{size(asked.trashed)}</strong> in {count(asked.trashedCount, "folder")} moves to the Trash.
+        It uses space until you empty the Trash.
       </li>
     {/if}
-    {#if pickedTrash.length}
+    {#if askedTrash.length}
       <li>
-        <strong>{size(trashSize)}</strong> in the Trash ({count(pickedTrash.length, "item")}) is
-        deleted for good. This cannot be undone.
+        <strong>{size(total(askedTrash))}</strong> in the Trash ({count(askedTrash.length, "item")})
+        is deleted for good. This cannot be undone.
       </li>
     {/if}
   </ul>
   <div class="buttons">
-    <button onclick={() => confirming?.close()}>Cancel</button>
-    <button class="primary" onclick={clear}>
-      Clear {size(totals.deleted + totals.trashed + trashSize)}
-    </button>
+    <button onclick={() => dialog?.close()}>Cancel</button>
+    <button class="primary" onclick={clear}>{verb}</button>
   </div>
 </dialog>
 

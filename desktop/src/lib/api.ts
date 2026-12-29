@@ -137,6 +137,8 @@ export interface Outcome {
   path: string;
   title: string;
   freed: number;
+  /** Moved to the Trash, where it still uses space. */
+  trashed: number;
   error: string | null;
 }
 export interface Trashed {
@@ -145,6 +147,12 @@ export interface Trashed {
   original: string | null;
   size: number;
   trashed_at: number;
+}
+/** What to clear on one drive, exactly as it was shown. */
+export interface Plan {
+  mount: string;
+  items: { path: string; rule: string }[];
+  trash: { path: string; trashed_at: number }[];
 }
 export interface DriveTrash {
   mount: string;
@@ -175,13 +183,13 @@ export const api = {
   explain: (path: string) => invoke<Explanation>("explain", { path }),
   changes: (mount: string, days: number) => invoke<Changes | null>("changes", { mount, days }),
   wins: () => invoke<Win[]>("wins"),
-  clear: (paths: string[], trash: { mount: string; paths: string[] }[]) =>
-    invoke<Outcome[]>("clear", { paths, trash }),
+  clear: (plans: Plan[]) => invoke<Outcome[]>("clear", { plans }),
   trash: () => invoke<DriveTrash[]>("trash"),
   startScan: (mount: string) => invoke<void>("start_scan", { mount }),
   cancelScan: () => invoke<void>("cancel_scan"),
   preferences: () => invoke<Preferences>("preferences"),
-  saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
+  /** Settings that are not mentioned stay as they are, and so do other drives in `watch`. */
+  changeSettings: (changes: Partial<Settings>) => invoke<void>("change_settings", { changes }),
   setStartAtLogin: (enabled: boolean) => invoke<void>("set_start_at_login", { enabled }),
   installCommand: () => invoke<void>("install_command"),
   ask: (path: string) => invoke<"copied" | "opened">("ask", { path }),

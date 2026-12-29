@@ -1,4 +1,4 @@
-import type { Clear, DriveTrash, Kind, Report, Trashed, Win } from "./api";
+import type { Clear, DriveTrash, Kind, Plan, Report, Trashed, Win } from "./api";
 
 /** The parts of the usage bar, in the order whose colors stay distinguishable side by side. */
 export const PARTS = [
@@ -51,14 +51,10 @@ export interface Group {
 const sum = (items: { freeable: number }[]) =>
   items.reduce((total, item) => total + item.freeable, 0);
 
-/** Folders below this size only add noise to the clean-up list. */
-const SMALLEST = 1_000_000;
-
 /** One line per kind of thing, because there can be hundreds of build folders. */
 export function groupWins(wins: Win[]): Group[] {
   const groups = new Map<string, Group>();
   for (const item of wins) {
-    if (item.freeable < SMALLEST) continue;
     const section = item.recent ? "recent" : item.safety === "safe" ? "ready" : "check";
     // App caches share a rule but belong to different apps.
     const key = `${section} ${item.rule} ${item.owner}`;
@@ -104,6 +100,19 @@ export function selectionTotals(items: Win[]) {
     trashedCount: trashed.length,
     deletedCount: deleted.length,
   };
+}
+
+/** What to send to the backend for the selection, per drive. */
+export function plans(items: Win[], trash: (Trashed & { mount: string })[]): Plan[] {
+  const drives = new Map<string, Plan>();
+  const drive = (mount: string) => {
+    const plan = drives.get(mount) ?? { mount, items: [], trash: [] };
+    drives.set(mount, plan);
+    return plan;
+  };
+  for (const { mount, path, rule } of outermost(items)) drive(mount).items.push({ path, rule });
+  for (const { mount, path, trashed_at } of trash) drive(mount).trash.push({ path, trashed_at });
+  return [...drives.values()];
 }
 
 export interface TrashGroup {

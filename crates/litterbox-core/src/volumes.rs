@@ -22,7 +22,9 @@ pub struct Reserved {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Volume {
-    /// `/`, `/Volumes/Name` or `C:\`. Identifies the drive everywhere in LitterBox.
+    /// Stays with the drive. Another drive can turn up under the same name or letter.
+    pub id: String,
+    /// `/`, `/Volumes/Name` or `C:\`. Identifies a connected drive.
     pub mount: String,
     pub name: String,
     pub kind: VolumeKind,
@@ -86,7 +88,7 @@ pub fn containing<'v>(volumes: &'v [Volume], path: &str) -> Option<&'v Volume> {
 mod platform {
     use super::*;
     use std::{
-        ffi::CStr,
+        ffi::{CStr, CString},
         process::Command,
         sync::{Mutex, PoisonError},
         time::{Duration, Instant},
@@ -112,6 +114,7 @@ mod platform {
     }
 
     struct Mounted {
+        id: String,
         device: String,
         mount: String,
         total: u64,
@@ -138,7 +141,7 @@ mod platform {
             anyhow::ensure!(count >= 0, std::io::Error::last_os_error());
             buffer.set_len(count as usize);
         }
-        Ok(buffer
+        buffer
             .iter()
             .filter_map(|entry| {
                 let mount = text(&entry.f_mntonname);
@@ -148,14 +151,67 @@ mod platform {
                 let device = text(&entry.f_mntfromname)
                     .strip_prefix("/dev/")?
                     .to_string();
-                (data || !hidden && flags & libc::MNT_LOCAL as u32 != 0).then(|| Mounted {
-                    device,
-                    mount: if data { "/".into() } else { mount },
-                    total: entry.f_blocks * u64::from(entry.f_bsize),
-                    free: entry.f_bavail * u64::from(entry.f_bsize),
-                })
+                let shown = data || !hidden && flags & libc::MNT_LOCAL as u32 != 0;
+                shown.then(|| describe_mount(device, mount))
             })
-            .collect())
+            .collect()
+    }
+
+    fn describe_mount(device: String, mount: String) -> Result<Mounted> {
+        let path = CString::new(mount.as_str())?;
+        // The list of mounts comes with old numbers, so every drive is asked for its own.
+        // SAFETY: plain data for which zero is valid.
+        let mut now: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `path` is null-terminated and `now` is writable.
+        let result = unsafe { libc::statfs(path.as_ptr(), &mut now) };
+        anyhow::ensure!(
+            result == 0,
+            "Cannot read {mount}: {}",
+            std::io::Error::last_os_error()
+        );
+        let block = u64::from(now.f_bsize);
+        let total = now.f_blocks * block;
+        Ok(Mounted {
+            // Some sticks have no identity. Their name and exact size have to do.
+            id: identity(&path).unwrap_or_else(|| format!("{}-{total}", mount.replace('/', "_"))),
+            device,
+            mount: if mount == crate::places::MAC_DATA {
+                "/".into()
+            } else {
+                mount
+            },
+            total,
+            free: now.f_bavail * block,
+        })
+    }
+
+    /// The volume's UUID.
+    fn identity(mount: &CStr) -> Option<String> {
+        #[repr(C, packed(4))]
+        struct Reply {
+            length: u32,
+            id: [u8; 16],
+        }
+        // SAFETY: `attrlist` is plain data for which zero is valid.
+        let mut wanted: libc::attrlist = unsafe { std::mem::zeroed() };
+        wanted.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+        wanted.volattr = libc::ATTR_VOL_INFO | libc::ATTR_VOL_UUID;
+        let mut reply = Reply {
+            length: 0,
+            id: [0; 16],
+        };
+        // SAFETY: the pointers are valid, and the size is that of `reply`.
+        let result = unsafe {
+            libc::getattrlist(
+                mount.as_ptr(),
+                (&raw mut wanted).cast(),
+                (&raw mut reply).cast(),
+                size_of::<Reply>(),
+                0,
+            )
+        };
+        (result == 0 && reply.id != [0; 16])
+            .then(|| reply.id.iter().map(|byte| format!("{byte:02x}")).collect())
     }
 
     /// Names, roles and system volumes change rarely, and asking for them starts a program.
@@ -248,6 +304,7 @@ mod platform {
                 })
                 .collect();
             volumes.push(Volume {
+                id: entry.id.clone(),
                 name: name.unwrap_or_else(|| entry.mount.clone()),
                 mount: entry.mount.clone(),
                 kind: if startup {
@@ -287,6 +344,7 @@ mod platform {
             let root: Vec<u16> = mount.encode_utf16().chain([0]).collect();
             let (mut free, mut total) = (0, 0);
             let mut label = [0u16; 261];
+            let mut serial = 0;
             // SAFETY: `root` is null-terminated and every buffer outlives the calls.
             let ready = unsafe {
                 [REMOVABLE, FIXED].contains(&GetDriveTypeW(root.as_ptr()))
@@ -296,7 +354,7 @@ mod platform {
                         root.as_ptr(),
                         label.as_mut_ptr(),
                         label.len() as u32,
-                        std::ptr::null_mut(),
+                        &mut serial,
                         std::ptr::null_mut(),
                         std::ptr::null_mut(),
                         std::ptr::null_mut(),
@@ -312,6 +370,7 @@ mod platform {
                 .unwrap_or(label.len());
             let label = String::from_utf16_lossy(&label[..length]);
             volumes.push(Volume {
+                id: format!("{serial:08x}"),
                 name: if label.is_empty() {
                     format!("Local Disk ({}:)", letter as char)
                 } else {
@@ -338,6 +397,7 @@ mod tests {
 
     fn volume(mount: &str, name: &str) -> Volume {
         Volume {
+            id: "test".into(),
             mount: mount.into(),
             name: name.into(),
             kind: VolumeKind::Drive,
