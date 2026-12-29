@@ -179,12 +179,37 @@ pub struct Plan {
     trash: Vec<trash::Choice>,
 }
 
-/// Clears items and permanently deletes things from the Trash.
+/// Moves items to the Trash and permanently deletes things that already were in it.
 #[tauri::command]
 pub async fn clear(
     app: AppHandle,
     window: WebviewWindow,
     plans: Vec<Plan>,
+) -> Answer<Vec<Outcome>> {
+    change_drives(app, window, plans, clear_drive).await
+}
+
+/// Puts things in the Trash back where they were.
+#[tauri::command]
+pub async fn put_back(
+    app: AppHandle,
+    window: WebviewWindow,
+    plans: Vec<Plan>,
+) -> Answer<Vec<Outcome>> {
+    change_drives(app, window, plans, |app, plan, outcomes| {
+        let volume = state::volume(&plan.mount)?;
+        let store = &app.state::<App>().store;
+        outcomes.extend(trash::restore(store, &volume, &plan.trash));
+        Ok(())
+    })
+    .await
+}
+
+async fn change_drives(
+    app: AppHandle,
+    window: WebviewWindow,
+    plans: Vec<Plan>,
+    change: fn(&AppHandle, &Plan, &mut Vec<Outcome>) -> Result<()>,
 ) -> Answer<Vec<Outcome>> {
     if window.label() != windows::MAIN {
         return Err("Only the main window can clear things".into());
@@ -194,7 +219,7 @@ pub async fn clear(
         let mut outcomes = Vec::new();
         for plan in &plans {
             // One drive that fails must not hide what happened on the others.
-            if let Err(error) = clear_drive(&app, plan, &mut outcomes) {
+            if let Err(error) = change(&app, plan, &mut outcomes) {
                 outcomes.push(Outcome::failed(&plan.mount, &plan.mount, &error));
             }
         }
@@ -212,12 +237,10 @@ fn clear_drive(app: &AppHandle, plan: &Plan, outcomes: &mut Vec<Outcome>) -> Res
     if !plan.items.is_empty() {
         let explained = explained(app, &plan.mount)?;
         let done = |outcome: &Outcome| state::emit(app, "cleared", outcome);
-        outcomes.extend(cleanup::clear(
-            &explained.view,
-            &plan.items,
-            &explained.knowledge,
-            done,
-        ));
+        let cleared = cleanup::clear(&explained.view, &plan.items, &explained.knowledge, done);
+        let remembered = trash::remember(&app.state::<App>().store, &cleared);
+        outcomes.extend(cleared);
+        remembered?;
     }
     Ok(())
 }
@@ -246,10 +269,11 @@ pub struct DriveTrash {
 }
 
 #[tauri::command]
-pub async fn trash() -> Answer<Vec<DriveTrash>> {
+pub async fn trash(app: AppHandle) -> Answer<Vec<DriveTrash>> {
     work(move || {
+        let store = &app.state::<App>().store;
         let drives = volumes::list()?.into_iter().map(|volume| {
-            let (items, error) = match trash::list(&volume) {
+            let (items, error) = match trash::list(store, &volume) {
                 Ok(items) => (items, None),
                 Err(error) => (Vec::new(), Some(format!("{error:#}"))),
             };

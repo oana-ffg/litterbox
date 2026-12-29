@@ -10,7 +10,7 @@ use std::{
     fs,
     hash::{BuildHasher, RandomState},
     io::{ErrorKind, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
@@ -69,7 +69,10 @@ fn ensure_fits(drive: &str, size: u64) -> Result<()> {
         // Windows starts with 5 to 10 percent.
         None => volumes::find(&volumes::list()?, drive)?.total / 20,
     };
-    ensure!(size <= capacity, "It is larger than the Recycle Bin");
+    ensure!(
+        size <= capacity,
+        "It is larger than the Recycle Bin of this drive. You can make that bigger in its properties"
+    );
     Ok(())
 }
 
@@ -85,7 +88,7 @@ fn random_name() -> String {
     (0..6).map(|_| letter()).collect()
 }
 
-pub fn put(path: &Path, size: u64) -> Result<()> {
+pub fn put(path: &Path, size: u64) -> Result<PathBuf> {
     let original = path.to_str().context("The name is not valid text")?;
     let drive = original
         .get(..3)
@@ -123,7 +126,7 @@ pub fn put(path: &Path, size: u64) -> Result<()> {
             return Err(error).context("Something may be using it");
         }
         platform::changed();
-        return Ok(());
+        return Ok(item);
     }
     bail!("Cannot find a free name in the Recycle Bin")
 }
@@ -131,10 +134,10 @@ pub fn put(path: &Path, size: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{trash, volumes};
+    use crate::{store::Store, trash, volumes};
 
     #[test]
-    fn recycles_and_purges_a_folder() {
+    fn recycles_restores_and_purges_a_folder() {
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().canonicalize().unwrap();
         let folder = folder
@@ -144,22 +147,29 @@ mod tests {
         let folder = Path::new(&folder).join("litterbox test");
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(folder.join("file"), vec![1; 100_000]).unwrap();
-        trash::put(&folder, 100_000).unwrap();
-        assert!(!folder.exists());
         let drives = volumes::list().unwrap();
         let drive = volumes::containing(&drives, &folder.to_string_lossy()).unwrap();
-        let listed = trash::list(drive).unwrap();
-        let item = listed
-            .iter()
-            .find(|item| item.original.as_deref().map(Path::new) == Some(&folder))
-            .unwrap();
-        let choice = trash::Choice {
-            path: item.path.clone(),
-            identity: item.identity.clone(),
+        let store = Store {
+            folder: temp.path().into(),
         };
-        let outcome = trash::purge(drive, &[choice]).remove(0);
-        assert!(outcome.error.is_none(), "{:?}", outcome.error);
-        assert!(!Path::new(&item.path).exists());
+        let recycle = || {
+            let item = trash::put(&folder, 100_000).unwrap();
+            assert!(!folder.exists());
+            trash::Choice::now(drive, &item).unwrap()
+        };
+        let choice = recycle();
+        let listed = trash::list(&store, drive).unwrap();
+        let item = listed.iter().find(|item| item.path == choice.path).unwrap();
+        assert_eq!(item.identity, choice.identity);
+        assert_eq!(item.original.as_deref().map(Path::new), Some(&*folder));
+        let outcome = trash::restore(&store, drive, &[choice]).remove(0);
+        assert_eq!(outcome.error, None);
+        assert!(folder.join("file").exists());
+
+        let choice = recycle();
+        let outcome = trash::purge(drive, std::slice::from_ref(&choice)).remove(0);
+        assert_eq!(outcome.error, None);
+        assert!(!Path::new(&choice.path).exists() && !folder.exists());
     }
 
     #[test]

@@ -36,17 +36,13 @@ pub enum Safety {
     Keep,
     System,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What to move to the Trash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Clear {
-    /// Delete what is inside and keep the folder.
+    Folder,
+    /// The folder, with an empty one left in its place.
     Contents,
-    /// Delete the folder.
-    Delete,
-    Trash,
-    /// Let the owner clean up after itself.
-    #[serde(untagged)]
-    Command(Vec<String>),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -628,13 +624,6 @@ mod tests {
                 clearable,
                 "{id}: say what clearing it does"
             );
-            if rule.safety == Safety::Check {
-                assert_eq!(
-                    rule.clear,
-                    Some(Clear::Trash),
-                    "{id}: uncertain items must stay recoverable"
-                );
-            }
         }
     }
 

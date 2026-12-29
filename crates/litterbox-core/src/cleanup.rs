@@ -1,4 +1,5 @@
-//! Clears items that the catalog says can be cleared.
+//! Clears items that the catalog says can be cleared, by moving them to the Trash. Only
+//! [`trash::purge`] deletes anything.
 //!
 //! A scan can be hours old. What it found decides what LitterBox offers, but right before
 //! something is removed it must still be recognisable as what was offered.
@@ -16,9 +17,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::ErrorKind,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
@@ -53,6 +52,8 @@ pub struct Outcome {
     pub freed: u64,
     /// Moved to the Trash, where it still uses space.
     pub trashed: u64,
+    /// How to find it there.
+    pub trash: Option<trash::Choice>,
     /// What went wrong. Part of the item may be gone anyway.
     pub error: Option<String>,
 }
@@ -177,7 +178,7 @@ pub fn agent_may_clear(settings: &Settings, items: &[&Item]) -> Result<()> {
     Ok(())
 }
 
-/// Clears what was chosen, calling `done` after each item. Items inside another one are left
+/// Moves what was chosen to the Trash, calling `done` after each item. Items inside another one are left
 /// out, because they go with it.
 pub fn clear(
     view: &View,
@@ -200,7 +201,7 @@ pub fn clear(
             .context("A newer scan found something else here. Look at the list again")
             .and_then(|item| {
                 let volume = connected(&view.snapshot.volume)?;
-                clear_one(item, &volume, Running::now, knowledge)
+                clear_one(item, &volume, Running::now, knowledge, trash::put)
             })
             .map(|cleared| Outcome {
                 path: choice.path.clone(),
@@ -227,16 +228,16 @@ fn is_inside(path: &str, folder: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(['/', '\\']))
 }
 
-/// Clears an item. An error means that nothing was touched.
+/// Moves an item to the Trash with `put`. An error means that nothing was touched.
 fn clear_one(
     item: &Item,
     volume: &Volume,
     running: impl Fn() -> Result<Running>,
     knowledge: &Knowledge,
+    put: impl Fn(&Path, u64) -> Result<PathBuf>,
 ) -> Result<Outcome> {
     let clear = item
         .clear
-        .as_ref()
         .context("LitterBox does not know how to clear this")?;
     ensure!(
         matches!(item.safety, Safety::Safe | Safety::Check),
@@ -252,34 +253,28 @@ fn clear_one(
     }
     ensure_same(item, volume)?;
 
-    let before = tree.dirs[0].freeable;
-    let result = match clear {
-        Clear::Trash => {
-            trash::put(path, tree.dirs[0].size)?;
-            return Ok(Outcome {
-                trashed: before,
-                ..Outcome::default()
-            });
-        }
-        Clear::Delete => fs::remove_dir_all(path).context("Cannot delete everything in it"),
-        Clear::Contents => empty(path),
-        Clear::Command(command) => run(command, path, &knowledge.places),
-    };
-    let left = match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(0),
-        _ => scan_folder(path).map(|tree| tree.dirs[0].freeable),
-    };
-    let (freed, unknown) = match left {
-        // Windows cannot tell a small scan that a file has another name elsewhere, but the scan
-        // of the whole drive knew.
-        Ok(left) => (before.saturating_sub(left).min(item.freeable), None),
-        Err(error) => (0, Some(error.context("Cannot tell how much it freed"))),
-    };
-    Ok(Outcome {
-        freed,
-        error: result.err().or(unknown).map(|error| format!("{error:#}")),
+    let permissions = fs::symlink_metadata(path)?.permissions();
+    let moved = put(path, tree.dirs[0].size)?;
+    let mut cleared = Outcome {
+        trashed: tree.dirs[0].freeable,
         ..Outcome::default()
-    })
+    };
+    // From here on, a failure must not look as if nothing happened.
+    let left = match clear {
+        Clear::Folder => Ok(()),
+        Clear::Contents => fs::create_dir(path)
+            .and_then(|()| fs::set_permissions(path, permissions))
+            .context("It is in the Trash, but LitterBox cannot leave an empty folder in its place"),
+    };
+    let found = trash::Choice::now(volume, &moved)
+        .context("It is in the Trash, but LitterBox cannot find it there to put it back");
+    let (trash, lost) = match found {
+        Ok(trash) => (Some(trash), None),
+        Err(error) => (None, Some(error)),
+    };
+    cleared.trash = trash;
+    cleared.error = left.err().or(lost).map(|error| format!("{error:#}"));
+    Ok(cleared)
 }
 
 const CHANGED: &str = "This is no longer the folder that was scanned. Scan again";
@@ -359,7 +354,7 @@ fn recognise(item: &Item, tree: &Tree, knowledge: &Knowledge) -> Result<()> {
             item.group
         );
     }
-    if let Some((kept, reason)) = must_stay(item, rule, tree, &catalog, &knowledge.places) {
+    if let Some((kept, reason)) = must_stay(rule, tree, &catalog, &knowledge.places) {
         bail!(
             "LitterBox leaves it alone, because {} {reason}",
             tree.path(kept).display()
@@ -375,7 +370,6 @@ fn recognise(item: &Item, tree: &Tree, knowledge: &Knowledge) -> Result<()> {
 /// Something in the folder that does not belong to its owner, however small it is. Folder 0 is the
 /// item itself.
 fn must_stay(
-    item: &Item,
     rule: &Rule,
     tree: &Tree,
     catalog: &Catalog,
@@ -393,8 +387,8 @@ fn must_stay(
         if dir == 0 && known.map(|known| &known.id) != expected {
             return Some((dir, "is something else now"));
         }
-        // What goes to the Trash can be put back.
-        if item.clear == Some(Clear::Trash) {
+        // A person looks at these first.
+        if rule.safety == Safety::Check {
             return None;
         }
         if may_be_work(rule, tree, dir) {
@@ -427,80 +421,12 @@ fn is_placeholder(folder: &Path) -> bool {
     fs::symlink_metadata(folder.join(".git")).is_ok_and(|data| data.is_file() && data.len() == 0)
 }
 
-/// Deletes as much as possible and describes what was left.
-fn empty(folder: &Path) -> Result<()> {
-    let mut failed = 0;
-    let mut first = None;
-    for entry in fs::read_dir(folder)? {
-        let entry = entry?;
-        let path = entry.path();
-        let result = if entry.file_type()?.is_dir() {
-            fs::remove_dir_all(&path)
-        } else {
-            fs::remove_file(&path)
-        };
-        if let Err(error) = result {
-            failed += 1;
-            first.get_or_insert_with(|| format!("{}: {error}", path.display()));
-        }
-    }
-    match (first, failed) {
-        (None, _) => Ok(()),
-        (Some(first), 1) => bail!("Could not remove {first}"),
-        (Some(first), _) => bail!("Could not remove {failed} items. The first was {first}"),
-    }
-}
-
-/// Runs an owner's cleanup command. `{path}` is the folder to clear, so the owner's own settings
-/// cannot point the command at another one, and `NAME=value` in front sets a variable.
-fn run(command: &[String], path: &Path, places: &Places) -> Result<()> {
-    let filled: Vec<String> = command
-        .iter()
-        .map(|part| part.replace("{path}", &path.to_string_lossy()))
-        .collect();
-    let variables: Vec<(&str, &str)> = filled
-        .iter()
-        .map_while(|part| part.split_once('='))
-        .collect();
-    let [program, arguments @ ..] = &filled[variables.len()..] else {
-        bail!("The cleanup command is empty")
-    };
-    // Apps do not inherit the PATH that a terminal has.
-    let usual: [PathBuf; 7] = [
-        places.home.join(".local/bin"),
-        places.home.join(".cargo/bin"),
-        places.home.join("Library/pnpm"),
-        places.home.join(".local/share/fnm/aliases/default/bin"),
-        "/opt/homebrew/bin".into(),
-        "/usr/local/bin".into(),
-        "/usr/local/go/bin".into(),
-    ];
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
-    let search = std::env::join_paths(std::env::split_paths(&inherited).chain(usual))?;
-    let found = which::which_in(program, Some(&search), &places.home)
-        .with_context(|| format!("Cannot find {program}, which has to clear this itself"))?;
-    let output = Command::new(found)
-        .args(arguments)
-        .env("PATH", &search)
-        .envs(variables)
-        // Outside any project, so project settings do not apply.
-        .current_dir(&places.home)
-        .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("Cannot run {program}"))?;
-    ensure!(
-        output.status.success(),
-        "{} failed: {}",
-        filled.join(" "),
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{catalog::Kind, report::tests::mac};
+    #[cfg(unix)]
+    use std::process::{Command, Stdio};
 
     /// The rule for the folder that [`folder`] makes, and what that is in.
     const CACHE: &str = if cfg!(windows) {
@@ -560,7 +486,14 @@ mod tests {
             });
             Ok(Running(programs.collect()))
         };
-        clear_one(item, &drive(), running, &at_home(&item.path))
+        // The real Trash belongs to whoever runs the tests.
+        let put = |path: &Path, _| {
+            // Windows gives things in the Recycle Bin names like this one.
+            let trash = path.ancestors().nth(2).unwrap().join("$Rtrash");
+            fs::rename(path, &trash)?;
+            Ok(trash)
+        };
+        clear_one(item, &drive(), running, &at_home(&item.path), put)
     }
     /// What LitterBox knows when a folder like the one that [`folder`] makes is npm's cache.
     fn at_home(path: &str) -> Knowledge {
@@ -584,16 +517,18 @@ mod tests {
     fn empties_a_cache_but_keeps_the_folder() {
         let (_temp, path) = folder();
         let cleared = attempt(&item(&path, CACHE, Clear::Contents), &[]).unwrap();
-        assert!(cleared.freed >= 100_000 && cleared.error.is_none());
+        assert!(cleared.trashed >= 100_000 && cleared.freed == 0 && cleared.error.is_none());
         assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+        let moved = cleared.trash.unwrap().path;
+        assert!(Path::new(&moved).join("inner/file").exists());
     }
 
     #[test]
-    fn deletes_build_output_only_while_it_looks_like_it() {
+    fn clears_build_output_only_while_it_looks_like_it() {
         let (_temp, cache) = folder();
         let path = cache.with_file_name("target");
         fs::rename(&cache, &path).unwrap();
-        let mut build = item(&path, "build.cargo", Clear::Delete);
+        let mut build = item(&path, "build.cargo", Clear::Folder);
         // The files are new, which only a person can decide to ignore.
         build.recent = true;
         let write = |name: &str| fs::write(path.join(name), "").unwrap();
@@ -686,8 +621,6 @@ mod tests {
             std::os::unix::fs::symlink(target, &link).unwrap();
             let reason = refusal(&cache, &[]);
             assert!(reason.contains("was moved here"), "{reason}");
-            let trash = item(&path, CACHE, Clear::Trash);
-            assert!(refusal(&trash, &[]).contains("was moved here"));
             fs::remove_file(link).unwrap();
         }
         assert!(attempt(&cache, &[]).is_ok());
@@ -796,21 +729,6 @@ mod tests {
         lock(0o700);
         assert!(reason.contains("cannot be read"), "{reason}");
         assert!(path.join("inner/file").exists());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn owner_commands_get_the_folder_and_variables() {
-        let (_temp, path) = folder();
-        let script = r#"[ "$TARGET" = "$0" ] && rm -r "$0/inner""#;
-        let command = ["TARGET={path}", "sh", "-c", script, "{path}"];
-        let command = Clear::Command(command.map(String::from).to_vec());
-        let cleared = attempt(&item(&path, CACHE, command), &[]).unwrap();
-        assert!(cleared.error.is_none(), "{:?}", cleared.error);
-        assert!(cleared.freed >= 100_000 && !path.join("inner").exists());
-        let failing = Clear::Command(vec!["false".into()]);
-        let failed = attempt(&item(&path, CACHE, failing), &[]).unwrap();
-        assert!(failed.error.unwrap().contains("false failed"));
     }
 
     #[test]

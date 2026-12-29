@@ -3,17 +3,19 @@
   import { onMount } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import ItemDetails from "../components/ItemDetails.svelte";
-  import { api, type DriveTrash, type Outcome, type Trashed, type Win } from "../lib/api";
+  import { api, type DriveTrash, type Outcome, type Win } from "../lib/api";
   import { age, count, size } from "../lib/format";
   import {
     groupTrash,
     groupWins,
+    movedToTrash,
     plans,
     selectionTotals,
     tickOf,
     type Group,
     type Section,
     type TrashGroup,
+    type TrashPick,
   } from "../lib/model";
   import { attempt, session } from "../lib/session.svelte";
 
@@ -35,10 +37,13 @@
   let details = $state<string | null>(null);
   let dialog = $state<HTMLDialogElement | null>(null);
   /** What the dialog asks about. Agents and scans can change the list behind it. */
-  let review = $state<{ items: Win[]; trash: (Trashed & { mount: string })[] } | null>(null);
+  let review = $state<{ items: Win[]; trash: TrashPick[] } | null>(null);
   let working = $state(false);
   let cleared = $state(0);
   let results = $state<Outcome[] | null>(null);
+  /** What the last clearing moved to the Trash, until it is emptied or put back. */
+  let moved = $state<TrashPick[]>([]);
+  let returned = $state(false);
   let unknown = $state<string[]>([]);
   /** Selections survive a reload, but a first load or a new request sets them. */
   let applied: string[] | null | undefined;
@@ -91,7 +96,7 @@
     {
       id: "check",
       title: "Check first",
-      what: "Probably not needed, but only you know. These go to the Trash, so you can undo it.",
+      what: "Probably not needed, but only you know.",
     },
     {
       id: "recent",
@@ -114,11 +119,11 @@
   const trashSize = $derived(total(pickedTrash));
   const asked = $derived(selectionTotals(review?.items ?? []));
   const askedTrash = $derived(review?.trash ?? []);
-  const steps = $derived(asked.deletedCount + asked.trashedCount);
-  const freeing = $derived(asked.deleted + total(askedTrash));
   /** Says the most important thing that is about to happen. */
   const verb = $derived(
-    freeing > 0 ? `Clear ${size(freeing)}` : `Move ${size(asked.trashed)} to the Trash`,
+    askedTrash.length > 0
+      ? `Delete ${size(total(askedTrash))} for good`
+      : `Move ${size(asked.size)} to the Trash`,
   );
 
   const sum = (group: Group) => group.items.reduce((total, item) => total + item.freeable, 0);
@@ -135,20 +140,31 @@
     if (!set.delete(key)) set.add(key);
   }
 
-  function ask() {
-    review = { items: $state.snapshot(picked) as Win[], trash: $state.snapshot(pickedTrash) };
+  function ask(items: Win[], trash: TrashPick[]) {
+    review = { items: $state.snapshot(items) as Win[], trash: $state.snapshot(trash) };
     dialog?.showModal();
+  }
+  async function run(action: () => Promise<Outcome[]>) {
+    working = true;
+    cleared = 0;
+    results = null;
+    moved = [];
+    returned = false;
+    results = (await attempt(action)) ?? null;
+    working = false;
+  }
+  async function putBack(trash: TrashPick[]) {
+    const plan = plans([], $state.snapshot(trash));
+    await run(() => api.putBack(plan));
+    returned = results !== null;
   }
   async function clear() {
     dialog?.close();
     if (!review) return;
-    working = true;
-    cleared = 0;
-    results = null;
     const { items, trash } = review;
-    results = (await attempt(() => api.clear(plans(items, trash)))) ?? null;
-    working = false;
+    await run(() => api.clear(plans(items, trash)));
     if (results) {
+      moved = movedToTrash(results, items);
       for (const item of items) chosen.delete(tickOf(item));
       for (const { identity } of trash) chosenTrash.delete(identity);
     }
@@ -156,6 +172,7 @@
   const failed = $derived(results?.filter((result) => result.error) ?? []);
   const freed = $derived(results?.reduce((sum, result) => sum + result.freed, 0) ?? 0);
   const trashed = $derived(results?.reduce((sum, result) => sum + result.trashed, 0) ?? 0);
+  const done = $derived((results?.length ?? 0) - failed.length);
 </script>
 
 {#snippet box(set: SvelteSet<string>, identities: string[], label: string)}
@@ -171,15 +188,37 @@
 {/snippet}
 
 <h1>Clean up</h1>
+<p class="soft">
+  Everything you clear moves to the Trash first, so you can put it back. Emptying the Trash frees
+  the space.
+</p>
 
 {#if results}
   <div class="card result" role="status">
-    <strong>Freed {size(freed)}.</strong>
+    {#if returned && done}
+      <strong>Put back {count(done, "thing")}.</strong>
+    {/if}
+    {#if freed}<strong>Freed {size(freed)}.</strong>{/if}
     {#if trashed}
-      <span>Moved {size(trashed)} to the Trash, where it uses space until you empty it.</span>
+      <strong>Moved {size(trashed)} to the Trash.</strong>
+      <span>It uses space until you empty it. If something is missing now, put it back.</span>
+    {/if}
+    {#if moved.length}
+      <div class="buttons">
+        <button
+          class="primary"
+          disabled={working || session.scan !== null}
+          onclick={() => ask([], moved)}
+        >
+          Empty these now…
+        </button>
+        <button disabled={working || session.scan !== null} onclick={() => putBack(moved)}>
+          Put back
+        </button>
+      </div>
     {/if}
     {#if failed.length}
-      <span>{count(failed.length, "thing")} could not be cleared:</span>
+      <span>{count(failed.length, "problem")}:</span>
       <ul>
         {#each failed as result (result.path)}
           <li>{result.title}: {result.error} <span class="path">{result.path}</span></li>
@@ -232,7 +271,7 @@
                   <span class="soft effect">{single?.blocked ?? group.effect}</span>
                 </button>
                 <span class="number">
-                  {Array.isArray(group.items[0].clear) ? "up to " : ""}{size(sum(group))}
+                  {size(sum(group))}
                 </span>
               </div>
               {#if open.has(group.key)}
@@ -321,6 +360,16 @@
                           <span>{item.name}</span>
                           {#if item.original}<span class="path">{item.original}</span>{/if}
                         </span>
+                        {#if item.original}
+                          <button
+                            class="link"
+                            disabled={working || session.scan !== null}
+                            aria-label={`Put back ${item.name}`}
+                            onclick={() => putBack([{ ...item, mount: drive.mount }])}
+                          >
+                            Put back
+                          </button>
+                        {/if}
                         <span class="number">{size(item.size)}</span>
                       </li>
                     {/each}
@@ -342,13 +391,17 @@
 
   <footer class="card">
     {#if working}
-      <span role="status">Clearing {Math.min(cleared + 1, steps)} of {steps}…</span>
+      <span role="status">
+        {asked.count > 1
+          ? `Moving ${Math.min(cleared + 1, asked.count)} of ${asked.count}…`
+          : "Working…"}
+      </span>
     {:else}
       <span>
-        <strong class="total">{size(totals.deleted + trashSize)}</strong> to free{#if totals.trashed}<span
+        <strong class="total">{size(totals.size)}</strong> to move to the Trash{#if trashSize}<span
             class="soft"
           >
-            , {size(totals.trashed)} to move to the Trash
+            , {size(trashSize)} in the Trash to delete for good
           </span>{/if}
       </span>
     {/if}
@@ -356,7 +409,7 @@
     <button
       class="primary"
       disabled={working || session.scan !== null || (chosen.size === 0 && chosenTrash.size === 0)}
-      onclick={ask}
+      onclick={() => ask(picked, pickedTrash)}
     >
       Clear…
     </button>
@@ -366,18 +419,10 @@
 <dialog bind:this={dialog} aria-labelledby="confirm-title">
   <h2 id="confirm-title">{verb}?</h2>
   <ul class="plan">
-    {#if asked.deletedCount}
+    {#if asked.count}
       <li>
-        <strong>{size(asked.deleted)}</strong> of caches and build output in {count(
-          asked.deletedCount,
-          "place",
-        )} is deleted for good. It is rebuilt or downloaded when needed.
-      </li>
-    {/if}
-    {#if asked.trashedCount}
-      <li>
-        <strong>{size(asked.trashed)}</strong> in {count(asked.trashedCount, "folder")} moves to the Trash.
-        It uses space until you empty the Trash.
+        <strong>{size(asked.size)}</strong> in {count(asked.count, "folder")} moves to the Trash. It uses
+        space until you empty it, and until then you can put it back.
       </li>
     {/if}
     {#if askedTrash.length}

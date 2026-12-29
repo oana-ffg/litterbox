@@ -5,6 +5,7 @@ mod recycle;
 use crate::{
     cleanup::{Outcome, ensure_plain, inspect},
     identity, scan,
+    store::Store,
     volumes::Volume,
 };
 use anyhow::{Context, Result, ensure};
@@ -29,15 +30,57 @@ pub struct Trashed {
     pub trashed_at: Option<i64>,
 }
 
-/// A thing in the Trash that somebody looked at and chose to delete.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+/// A thing in the Trash that somebody looked at, to delete it or to put it back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choice {
     pub path: String,
     pub identity: String,
 }
+impl Choice {
+    /// What is at a path in the Trash now.
+    pub(crate) fn now(volume: &Volume, path: &Path) -> Result<Self> {
+        Ok(Self {
+            path: path.to_string_lossy().into_owned(),
+            identity: identify(volume, path, &platform::discarded(path)?.1)?,
+        })
+    }
+    fn name(&self) -> String {
+        let name = Path::new(&self.path).file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    }
+}
 
-/// Moves a file or folder of this size to the Trash of the drive it is on.
-pub fn put(path: &Path, size: u64) -> Result<()> {
+/// Where LitterBox moved something from. macOS does not tell.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Moved {
+    #[serde(flatten)]
+    item: Choice,
+    original: String,
+}
+const MOVED: &str = "moved.json";
+
+/// Remembers where cleared items were, so [`restore`] can put them back.
+pub fn remember(store: &Store, outcomes: &[Outcome]) -> Result<()> {
+    let _lock = store.exclusive()?;
+    let mut all: Vec<Moved> = store.read(MOVED)?;
+    all.retain(|moved| !is_gone(Path::new(&moved.item.path)));
+    all.extend(outcomes.iter().filter_map(|outcome| {
+        Some(Moved {
+            item: outcome.trash.clone()?,
+            original: outcome.path.clone(),
+        })
+    }));
+    store.write(MOVED, &all)
+}
+
+/// Whether something left the Trash. The whole Trash is missing while its drive is not connected.
+fn is_gone(path: &Path) -> bool {
+    path.parent().is_some_and(Path::exists)
+        && fs::symlink_metadata(path).is_err_and(|error| error.kind() == ErrorKind::NotFound)
+}
+
+/// Moves a file or folder of this size to the Trash of the drive it is on, and says where it is.
+pub fn put(path: &Path, size: u64) -> Result<PathBuf> {
     platform::put(path, size)
         .with_context(|| format!("Cannot move {} to the Trash", path.display()))
 }
@@ -67,12 +110,19 @@ fn folder(volume: &Volume) -> Result<Option<PathBuf>> {
 }
 
 /// What is in a drive's Trash, newest first.
-pub fn list(volume: &Volume) -> Result<Vec<Trashed>> {
+pub fn list(store: &Store, volume: &Volume) -> Result<Vec<Trashed>> {
     let list = || match folder(volume)? {
         Some(folder) => platform::list(volume, &folder),
         None => Ok(Vec::new()),
     };
     let mut items = list().with_context(|| format!("Cannot open the Trash on {}", volume.name))?;
+    let moved: Vec<Moved> = store.read(MOVED)?;
+    for item in items.iter_mut().filter(|item| item.original.is_none()) {
+        item.original = moved
+            .iter()
+            .find(|moved| moved.item.identity == item.identity)
+            .map(|moved| moved.original.clone());
+    }
     items.sort_by_key(|item| std::cmp::Reverse(item.trashed_at));
     Ok(items)
 }
@@ -82,12 +132,11 @@ pub fn purge(volume: &Volume, choices: &[Choice]) -> Vec<Outcome> {
     let outcomes = choices
         .iter()
         .map(|choice| {
-            let path = Path::new(&choice.path);
-            let title = path.file_name().unwrap_or_default().to_string_lossy();
-            match purge_one(volume, path, &choice.identity) {
+            let title = choice.name();
+            match purge_one(volume, choice) {
                 Ok((freed, error)) => Outcome {
                     path: choice.path.clone(),
-                    title: title.into(),
+                    title,
                     freed,
                     error: error.map(|error| format!("{error:#}")),
                     ..Outcome::default()
@@ -100,9 +149,53 @@ pub fn purge(volume: &Volume, choices: &[Choice]) -> Vec<Outcome> {
     outcomes
 }
 
-/// Returns the bytes it freed, and what went wrong after it started. An error means that nothing
-/// was touched.
-fn purge_one(volume: &Volume, path: &Path, chosen: &str) -> Result<(u64, Option<anyhow::Error>)> {
+/// Puts things that [`list`] returned back where they were.
+pub fn restore(store: &Store, volume: &Volume, choices: &[Choice]) -> Vec<Outcome> {
+    let outcomes = choices
+        .iter()
+        .map(|choice| match restore_one(store, volume, choice) {
+            Ok(original) => Outcome {
+                path: original,
+                title: choice.name(),
+                ..Outcome::default()
+            },
+            Err(error) => Outcome::failed(&choice.path, &choice.name(), &error),
+        })
+        .collect();
+    platform::changed();
+    outcomes
+}
+
+fn restore_one(store: &Store, volume: &Volume, choice: &Choice) -> Result<String> {
+    let path = Path::new(&choice.path);
+    ensure_chosen(volume, choice)?;
+    let original = match platform::original(path)? {
+        Some(original) => original,
+        None => {
+            let moved: Vec<Moved> = store.read(MOVED)?;
+            let moved = moved.into_iter().find(|moved| moved.item == *choice);
+            moved
+                .context("LitterBox does not know where it was")?
+                .original
+        }
+    };
+    let place = Path::new(&original);
+    // An empty folder may have been left there, or made again by a program.
+    if let Err(error) = fs::remove_dir(place)
+        && error.kind() != ErrorKind::NotFound
+    {
+        return Err(error)
+            .with_context(|| format!("Something else is at {original} now. Move that away first"));
+    }
+    fs::create_dir_all(place.parent().context("It was a drive")?)?;
+    fs::rename(path, place).with_context(|| format!("Cannot move it to {original}"))?;
+    platform::forget(path)?;
+    Ok(original)
+}
+
+/// Checks that something is in the Trash and still is what somebody chose.
+fn ensure_chosen(volume: &Volume, choice: &Choice) -> Result<fs::FileType> {
+    let path = Path::new(&choice.path);
     let folder = folder(volume)?;
     ensure!(
         folder.is_some() && path.parent() == folder.as_deref(),
@@ -117,9 +210,17 @@ fn purge_one(volume: &Volume, path: &Path, chosen: &str) -> Result<(u64, Option<
         Err(error) => return Err(error.into()),
     };
     ensure!(
-        identify(volume, path, &platform::discarded(path)?.1)? == chosen,
+        Choice::now(volume, path)? == *choice,
         "The Trash changed since you looked at it. Look at it again"
     );
+    Ok(kind)
+}
+
+/// Returns the bytes it freed, and what went wrong after it started. An error means that nothing
+/// was touched.
+fn purge_one(volume: &Volume, choice: &Choice) -> Result<(u64, Option<anyhow::Error>)> {
+    let path = Path::new(&choice.path);
+    let kind = ensure_chosen(volume, choice)?;
     if !kind.is_dir() {
         let freeable = if scan::place_of(path)?.links > 1 {
             // It has another name, which keeps its contents.
@@ -130,8 +231,16 @@ fn purge_one(volume: &Volume, path: &Path, chosen: &str) -> Result<(u64, Option<
         fs::remove_file(path)?;
         return Ok((freeable, platform::forget(path).err()));
     }
-    let size = inspect(path)?.dirs[0].freeable;
-    let result = fs::remove_dir_all(path)
+    let tree = inspect(path)?;
+    let size = tree.dirs[0].freeable;
+    let mut removed = fs::remove_dir_all(path);
+    if let Err(error) = &removed
+        && error.kind() == ErrorKind::PermissionDenied
+    {
+        platform::unlock(&tree)?;
+        removed = fs::remove_dir_all(path);
+    }
+    let result = removed
         .context("Cannot delete everything in it")
         .and_then(|()| platform::forget(path));
     let left = match fs::symlink_metadata(path) {
@@ -148,16 +257,24 @@ mod platform {
     use objc2_foundation::{NSFileManager, NSString, NSURL};
     use std::{
         collections::HashMap,
-        os::unix::{ffi::OsStrExt, fs::MetadataExt},
+        os::unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, PermissionsExt},
+        },
     };
 
     /// The Trash has no limit on macOS.
-    pub fn put(path: &Path, _: u64) -> Result<()> {
+    pub fn put(path: &Path, _: u64) -> Result<PathBuf> {
         let path = path.to_str().context("The name is not valid text")?;
         let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+        let mut moved = None;
         NSFileManager::defaultManager()
-            .trashItemAtURL_resultingItemURL_error(&url, None)
-            .map_err(|error| anyhow::anyhow!("{}", error.localizedDescription()))
+            .trashItemAtURL_resultingItemURL_error(&url, Some(&mut moved))
+            .map_err(|error| anyhow::anyhow!("{}", error.localizedDescription()))?;
+        let moved = moved
+            .and_then(|url| url.path())
+            .context("It is in the Trash, but macOS does not say where")?;
+        Ok(moved.to_string().into())
     }
 
     pub fn folder(volume: &Volume) -> Result<PathBuf> {
@@ -292,7 +409,24 @@ mod platform {
             size => Ok(size?),
         }
     }
+    /// Go and others protect their folders against changes, also by their owner.
+    pub fn unlock(tree: &scan::Tree) -> Result<()> {
+        for dir in 0..tree.dirs.len() as u32 {
+            let path = tree.path(dir);
+            let mode = match fs::symlink_metadata(&path) {
+                Ok(data) if data.is_dir() => data.mode(),
+                // Some of it is gone already.
+                _ => continue,
+            };
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode | 0o700))
+                .with_context(|| path.display().to_string())?;
+        }
+        Ok(())
+    }
     /// Only Windows keeps a separate record of each item.
+    pub fn original(_: &Path) -> Result<Option<String>> {
+        Ok(None)
+    }
     pub fn forget(_: &Path) -> Result<()> {
         Ok(())
     }
@@ -433,6 +567,14 @@ mod platform {
     /// Copies share nothing on Windows.
     pub use file_size as unshared;
 
+    pub fn original(path: &Path) -> Result<Option<String>> {
+        Ok(details(path)?.map(|details| details.original))
+    }
+    /// Read-only folders do not stop anything on Windows.
+    pub fn unlock(_: &scan::Tree) -> Result<()> {
+        Ok(())
+    }
+
     pub fn forget(path: &Path) -> Result<()> {
         match fs::remove_file(details_file(path)?) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
@@ -568,13 +710,16 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let mount = temp.path().canonicalize().unwrap();
         let volume = drive(&mount);
-        assert!(list(&volume).unwrap().is_empty());
+        let store = Store {
+            folder: mount.clone(),
+        };
+        assert!(list(&store, &volume).unwrap().is_empty());
         let trash = platform::folder(&volume).unwrap();
         fs::create_dir_all(trash.join("folder")).unwrap();
         fs::write(trash.join("folder/file"), vec![1; 100_000]).unwrap();
         fs::write(trash.join("other"), "x").unwrap();
         fs::write(mount.join("outside"), "x").unwrap();
-        let listed = list(&volume).unwrap();
+        let listed = list(&store, &volume).unwrap();
         let choice = |name: &str| {
             let item = listed.iter().find(|item| item.name == name).unwrap();
             Choice {
@@ -592,7 +737,7 @@ mod tests {
         // Another name keeps its contents, so deleting this one frees nothing.
         fs::write(trash.join("linked"), vec![1; 100_000]).unwrap();
         fs::hard_link(trash.join("linked"), mount.join("kept")).unwrap();
-        let listed_again = list(&volume).unwrap();
+        let listed_again = list(&store, &volume).unwrap();
         let linked = listed_again.iter().find(|item| item.name == "linked");
         let linked = Choice {
             identity: linked.unwrap().identity.clone(),
@@ -619,12 +764,15 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let mount = temp.path().canonicalize().unwrap();
         let volume = drive(&mount);
+        let store = Store {
+            folder: mount.clone(),
+        };
         let trash = platform::folder(&volume).unwrap();
         fs::create_dir_all(&trash).unwrap();
         let (file, other) = (trash.join("file"), trash.join("other"));
         fs::write(&file, "x").unwrap();
         fs::hard_link(&file, &other).unwrap();
-        let choices: Vec<Choice> = list(&volume)
+        let choices: Vec<Choice> = list(&store, &volume)
             .unwrap()
             .into_iter()
             .map(|Trashed { path, identity, .. }| Choice { path, identity })
@@ -641,15 +789,75 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn puts_things_back_unless_something_took_their_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let mount = temp.path().canonicalize().unwrap();
+        let volume = drive(&mount);
+        let store = Store {
+            folder: mount.clone(),
+        };
+        let trash = platform::folder(&volume).unwrap();
+        fs::create_dir_all(&trash).unwrap();
+        let place = mount.join("project/cache");
+        let moved = trash.join("cache");
+        fs::create_dir_all(&place).unwrap();
+        fs::write(place.join("file"), "x").unwrap();
+        fs::rename(&place, &moved).unwrap();
+        let choice = Choice::now(&volume, &moved).unwrap();
+        let restore = || restore(&store, &volume, std::slice::from_ref(&choice)).remove(0);
+        assert!(restore().error.unwrap().contains("does not know where"));
+        let outcome = Outcome {
+            path: place.to_string_lossy().into(),
+            trash: Some(choice.clone()),
+            ..Outcome::default()
+        };
+        remember(&store, &[outcome]).unwrap();
+        let listed = list(&store, &volume).unwrap();
+        assert_eq!(listed[0].original.as_deref(), place.to_str());
+
+        fs::create_dir(&place).unwrap();
+        fs::write(place.join("new"), "y").unwrap();
+        assert!(restore().error.unwrap().contains("Something else"));
+        assert!(moved.join("file").exists() && place.join("new").exists());
+        fs::remove_file(place.join("new")).unwrap();
+        assert_eq!(restore().error, None);
+        assert!(place.join("file").exists() && !moved.exists());
+        remember(&store, &[]).unwrap();
+        assert!(store.read::<Vec<Moved>>(MOVED).unwrap().is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn deletes_folders_that_are_protected_against_changes() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let mount = temp.path().canonicalize().unwrap();
+        let volume = drive(&mount);
+        let module = platform::folder(&volume).unwrap().join("mod");
+        fs::create_dir_all(module.join("inner")).unwrap();
+        fs::write(module.join("inner/file"), "x").unwrap();
+        for folder in [module.join("inner"), module.clone()] {
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        let choice = Choice::now(&volume, &module).unwrap();
+        assert_eq!(purge(&volume, &[choice])[0].error, None);
+        assert!(!module.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn a_linked_trash_is_left_alone() {
         let temp = tempfile::tempdir().unwrap();
         let mount = temp.path().canonicalize().unwrap();
         let volume = drive(&mount);
+        let store = Store {
+            folder: mount.clone(),
+        };
         let trash = platform::folder(&volume).unwrap();
         let documents = mount.join("documents");
         fs::create_dir_all(documents.join(trash.file_name().unwrap())).unwrap();
         std::os::unix::fs::symlink(&documents, trash.parent().unwrap()).unwrap();
-        assert!(list(&volume).is_err());
+        assert!(list(&store, &volume).is_err());
     }
 
     #[test]

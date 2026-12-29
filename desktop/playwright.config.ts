@@ -3,6 +3,7 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: "tests",
   outputDir: "test-results",
+  timeout: 10_000,
   use: {
     baseURL: "http://127.0.0.1:1431",
     viewport: { width: 1080, height: 760 },

@@ -8,13 +8,15 @@ Disk space app for macOS and Windows. Read `README.md` for what it does.
 
 ## Rules
 
-- This app deletes files. A catalog rule may only be `safe` when its owner recreates the contents
-  without help. Everything uncertain is `check`, which always goes to the Trash.
-- Never delete a path that did not come from a scan's report, and never follow links.
-- Scans get old. Whatever is deleted must be the very folder that was scanned (`identity.rs`) and be
+- Clearing only moves folders to the Trash, so it can be undone. Emptying the Trash (`trash::purge`)
+  is the only thing that deletes, and only what a person picked there. Do not run cleanup commands of
+  other programs.
+- A catalog rule may only be `safe` when its owner recreates the contents without help. Everything
+  uncertain is `check`.
+- Never clear a path that did not come from a scan's report, and never follow links.
+- Scans get old. Whatever is cleared must be the very folder that was scanned (`identity.rs`) and be
   recognised again right before that. What must stay in it is looked for in the folder itself,
   because saved scans leave small folders out.
-- Do not run a cleanup command of another program that can delete anything outside the item.
 - Every change must work on both systems. Windows code does not compile on a Mac, so check it on
   Windows or in CI.
 - Test with folders you created. Never test cleaning on real data.

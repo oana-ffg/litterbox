@@ -15,8 +15,8 @@ export type Kind =
   | "model"
   | "vm"
   | "game";
-/** How an item is cleared. A list is a command of the program that owns it. */
-export type Clear = "contents" | "delete" | "trash" | string[];
+/** What goes to the Trash. "contents" leaves an empty folder in its place. */
+export type Clear = "folder" | "contents";
 
 export interface Reserved {
   title: string;
@@ -142,22 +142,30 @@ export interface Outcome {
   freed: number;
   /** Moved to the Trash, where it still uses space. */
   trashed: number;
+  /** Where it is in the Trash now. */
+  trash: InTrash | null;
   error: string | null;
 }
 export interface Trashed {
   path: string;
   identity: string;
   name: string;
+  /** Where it can be put back, when somebody knows. */
   original: string | null;
   size: number;
   /** Not every drive remembers it. */
   trashed_at: number | null;
 }
+/** Something in the Trash, exactly as it was shown. */
+export interface InTrash {
+  path: string;
+  identity: string;
+}
 /** What to clear on one drive, exactly as it was shown. */
 export interface Plan {
   mount: string;
   items: { path: string; rule: string; identity: string; recent: boolean }[];
-  trash: { path: string; identity: string }[];
+  trash: InTrash[];
 }
 export interface DriveTrash {
   mount: string;
@@ -189,6 +197,7 @@ export const api = {
   changes: (mount: string, days: number) => invoke<Changes | null>("changes", { mount, days }),
   wins: () => invoke<Win[]>("wins"),
   clear: (plans: Plan[]) => invoke<Outcome[]>("clear", { plans }),
+  putBack: (plans: Plan[]) => invoke<Outcome[]>("put_back", { plans }),
   trash: () => invoke<DriveTrash[]>("trash"),
   startScan: (mount: string) => invoke<void>("start_scan", { mount }),
   cancelScan: () => invoke<void>("cancel_scan"),

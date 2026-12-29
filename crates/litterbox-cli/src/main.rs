@@ -76,7 +76,7 @@ enum Commands {
     },
     /// List what can be cleared on every drive
     Wins,
-    /// Clear items from `wins`. Only shows what would happen unless --apply is given
+    /// Move items from `wins` to the Trash. Only shows what would happen unless --apply is given
     Clean {
         /// Paths from `wins`
         paths: Vec<String>,
@@ -300,7 +300,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             for volume in &context.volumes {
                 drives.push(output::Trash {
                     mount: &volume.mount,
-                    items: trash::list(volume)?,
+                    items: trash::list(store, volume)?,
                 });
             }
             if cli.json {
@@ -470,7 +470,9 @@ fn clean(
     let mut outcomes = Vec::new();
     for (view, items) in &chosen {
         let choices: Vec<cleanup::Choice> = items.iter().map(|item| (*item).into()).collect();
-        outcomes.extend(cleanup::clear(view, &choices, &knowledge, |_| ()));
+        let cleared = cleanup::clear(view, &choices, &knowledge, |_| ());
+        trash::remember(&context.store, &cleared)?;
+        outcomes.extend(cleared);
     }
     if cli.json {
         print_json(&outcomes)?

@@ -33,19 +33,49 @@ test("ticks only what is safe and free to clear, and asks before clearing", asyn
   await page.getByLabel("Codex: Archived conversations").check();
   await page.getByRole("button", { name: "Clear…" }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("58.4 GB of caches and build output in 5 places");
-  await expect(dialog).toContainText("23.9 GB in 1 folder moves to the Trash");
+  await expect(dialog).toContainText("82.3 GB in 6 folders moves to the Trash");
   await expect(dialog).toContainText("8.3 GB in the Trash (1 item)");
   await page.screenshot({ path: info.outputPath("confirm.png") });
   expect(await calls(page, "clear")).toEqual([]);
-  await dialog.getByRole("button", { name: /^Clear/ }).click();
-  await expect(page.getByText("Freed 31.2 GB.")).toBeVisible();
-  await expect(page.getByText("Moved 23.9 GB to the Trash")).toBeVisible();
+  await dialog.getByRole("button", { name: "Delete 8.3 GB for good" }).click();
+  await expect(page.getByText("Moved 31.2 GB to the Trash.")).toBeVisible();
   const [{ plans }] = (await calls(page, "clear")) as { plans: Plan[] }[];
   const expected = wins.filter((win) => win.suggested && !win.blocked).map((win) => win.path);
   const paths = plans.flatMap((plan) => plan.items.map((item) => item.path));
   expect(paths.sort()).toEqual([...expected, "/Users/sam/.codex/archived_sessions"].sort());
   expect(plans[0].trash.map((item) => item.path)).toEqual(["/Users/sam/.Trash/old-build"]);
+});
+
+test("empties or puts back what it just cleared, and nothing else", async ({ page }, info) => {
+  await useDemo(page);
+  await page.getByRole("button", { name: /^Clean up/ }).click();
+  const moved = {
+    mount: "/",
+    items: [],
+    trash: [{ path: "/Users/sam/.Trash/target", identity: "trash:target" }],
+  };
+  const dialog = page.getByRole("dialog");
+  const clear = async () => {
+    await page.getByRole("button", { name: "Clear…" }).click();
+    await dialog.getByRole("button", { name: /^Move .* to the Trash$/ }).click();
+  };
+  await clear();
+  await page.screenshot({ path: info.outputPath("cleared.png") });
+  await page.getByRole("button", { name: "Put back", exact: true }).click();
+  await expect(page.getByText("Put back 1 thing.")).toBeVisible();
+  expect(await calls(page, "put_back")).toEqual([{ plans: [moved] }]);
+
+  await page.getByLabel("Code projects: Rust build output").first().check();
+  await clear();
+  await page.getByRole("button", { name: "Empty these now…" }).click();
+  await dialog.getByRole("button", { name: "Delete 31.2 GB for good" }).click();
+  await expect.poll(async () => (await calls(page, "clear")).at(-1)).toEqual({ plans: [moved] });
+
+  await page.getByRole("button", { name: /^Today/ }).click();
+  await page.getByRole("button", { name: "Put back export" }).click();
+  expect(((await calls(page, "put_back")).at(-1) as { plans: Plan[] }).plans[0].trash).toEqual([
+    { path: "/Users/sam/.Trash/export", identity: "trash:export" },
+  ]);
 });
 
 test("forgets a tick when the folder is no longer what was ticked", async ({ page }) => {

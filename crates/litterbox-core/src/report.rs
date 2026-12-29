@@ -364,7 +364,7 @@ impl Builder<'_> {
             let mut at = *item;
             while at != 0 {
                 let item = &mut self.items[at];
-                if !matches!(item.clear, None | Some(Clear::Trash))
+                if item.safety == Safety::Safe
                     && let Some(rule) = catalog.rule(&item.rule)
                     && may_be_work(rule, tree, dir as u32)
                 {
@@ -388,7 +388,7 @@ impl Builder<'_> {
             let mut at = index;
             while at != 0 {
                 at = self.outer[at];
-                if !matches!(self.items[at].clear, None | Some(Clear::Trash)) {
+                if self.items[at].safety == Safety::Safe && self.items[at].clear.is_some() {
                     let reason = format!("{} is inside it.", self.items[index].path);
                     self.items[at].only_explain(&reason);
                 }
@@ -470,7 +470,7 @@ impl Builder<'_> {
             total: size,
             freeable,
             modified,
-            clear: rule.clear.clone(),
+            clear: rule.clear,
             running: rule.running.clone(),
             recent,
             suggested: rule.safety == Safety::Safe && !recent,
@@ -832,16 +832,16 @@ pub(crate) mod tests {
             items: vec![
                 item(Safety::Keep, None),
                 item(Safety::Safe, Some(Clear::Contents)),
-                item(Safety::Safe, Some(Clear::Delete)),
-                item(Safety::Check, Some(Clear::Trash)),
+                item(Safety::Safe, Some(Clear::Folder)),
+                item(Safety::Check, Some(Clear::Folder)),
                 item(Safety::Keep, None),
             ],
             outer: vec![0, 0, 1, 0, 1],
         };
         builder.protect_contents();
         let clears: Vec<_> = builder.items.iter().map(|item| &item.clear).collect();
-        let (delete, trash) = (Some(Clear::Delete), Some(Clear::Trash));
-        assert_eq!(clears, [&None, &None, &delete, &trash, &None]);
+        let folder = Some(Clear::Folder);
+        assert_eq!(clears, [&None, &None, &folder, &folder, &None]);
     }
 
     #[test]
