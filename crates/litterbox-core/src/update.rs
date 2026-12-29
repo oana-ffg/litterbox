@@ -273,8 +273,12 @@ mod tests {
         tidy(&store).unwrap();
         assert!(old.exists());
         drop(installing);
-        tidy(&store).unwrap();
-        assert!(!store.path(FOLDER).exists());
+        // A program that another test starts right now holds a copy of the lock for a moment.
+        let released = Instant::now();
+        while store.path(FOLDER).exists() {
+            assert!(released.elapsed() < Duration::from_secs(10));
+            tidy(&store).unwrap();
+        }
         tidy(&store).unwrap();
     }
 
