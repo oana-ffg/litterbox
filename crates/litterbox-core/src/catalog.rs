@@ -78,6 +78,8 @@ pub struct Rule {
     #[serde(default)]
     pub running: Vec<String>,
     pub quiet_days: Option<u32>,
+    /// Where in it the owner keeps Git repositories without a working copy, which it only downloaded.
+    pub mirrors: Option<String>,
 }
 
 impl Rule {
@@ -278,8 +280,9 @@ impl Catalog {
     /// there, so it does not belong to whatever it is in now. Fails when it cannot look everywhere.
     pub(crate) fn moved(&self, places: &Places) -> Result<Vec<PathBuf>> {
         let mut moved = Vec::new();
+        // Nobody moves what the system manages, and parts of that are closed to everyone.
         for rule in &self.rules {
-            let Some(path) = rule.place(places) else {
+            let Some(path) = rule.place(places).filter(|_| rule.safety != Safety::System) else {
                 continue;
             };
             let mut names = places.split(&path);
@@ -297,11 +300,11 @@ impl Catalog {
                 let name = parse_name(name);
                 let mut next = Vec::new();
                 for folder in &found {
-                    next.extend(entries(folder, &name)?);
-                }
-                for path in &next {
-                    if fs::symlink_metadata(path)?.is_symlink() {
-                        moved.extend(reachable(fs::canonicalize(path), path)?);
+                    for (path, kind) in entries(folder, &name)? {
+                        if kind.is_symlink() {
+                            moved.extend(reachable(fs::canonicalize(&path), &path)?);
+                        }
+                        next.push(path);
                     }
                 }
                 found = next;
@@ -532,47 +535,53 @@ fn expand(path: &str, places: &Places) -> Option<String> {
 }
 
 /// What a folder has under a name or a pattern for names.
-fn entries(folder: &Path, name: &Name) -> Result<Vec<PathBuf>> {
+fn entries(folder: &Path, name: &Name) -> Result<Vec<(PathBuf, fs::FileType)>> {
     if let [Part::Text(name)] = &name[..] {
         let path = folder.join(name);
-        let exists = reachable(fs::symlink_metadata(&path), &path)?.is_some();
-        return Ok(exists.then_some(path).into_iter().collect());
+        let found = reachable(fs::symlink_metadata(&path), &path)?;
+        return Ok(found
+            .map(|data| (path, data.file_type()))
+            .into_iter()
+            .collect());
     }
     let mut found = Vec::new();
-    let listed = fs::read_dir(folder);
-    if let Err(error) = &listed
-        && error.kind() == io::ErrorKind::PermissionDenied
+    for entry in reachable(fs::read_dir(folder), folder)?
+        .into_iter()
+        .flatten()
     {
-        // Links in it still work for the programs that know their names.
-        let hint = if cfg!(target_os = "macos") {
-            ". Give LitterBox Full Disk Access in System Settings"
-        } else {
-            ""
-        };
-        bail!(
-            "LitterBox cannot look for moved folders in {}{hint}",
-            folder.display()
-        );
-    }
-    for entry in reachable(listed, folder)?.into_iter().flatten() {
-        let entry = entry?;
+        let entry = entry.with_context(|| folder.display().to_string())?;
         if matches(name, &entry.file_name().to_string_lossy(), &mut Vec::new()) {
-            found.push(entry.path());
+            let path = entry.path();
+            // It can be gone by now.
+            let kind = reachable(entry.file_type(), &path)?;
+            found.extend(kind.map(|kind| (path, kind)));
         }
     }
     Ok(found)
 }
 
-/// `None` for what does not exist or cannot be reached. A path that cannot be reached is never in a
-/// folder that is about to be cleared, because LitterBox saw all of that one.
+/// `None` for what does not exist. Something that LitterBox may not look at could be a link that
+/// works for others, so that is an error.
 fn reachable<T>(result: io::Result<T>, path: &Path) -> Result<Option<T>> {
     use io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
-    match result {
-        Ok(found) => Ok(Some(found)),
-        Err(error) if [NotADirectory, NotFound, PermissionDenied].contains(&error.kind()) => {
-            Ok(None)
+    let error = match result {
+        Ok(found) => return Ok(Some(found)),
+        Err(error) => error,
+    };
+    match error.kind() {
+        NotADirectory | NotFound => Ok(None),
+        PermissionDenied => {
+            let hint = if cfg!(target_os = "macos") {
+                ". Give LitterBox Full Disk Access in System Settings"
+            } else {
+                ""
+            };
+            bail!(
+                "LitterBox cannot look for moved folders in {}{hint}",
+                path.display()
+            )
         }
-        Err(error) => Err(error).with_context(|| path.display().to_string()),
+        _ => Err(error).with_context(|| path.display().to_string()),
     }
 }
 

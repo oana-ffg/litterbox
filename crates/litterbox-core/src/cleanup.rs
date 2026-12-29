@@ -381,12 +381,6 @@ fn must_stay(
     catalog: &Catalog,
     places: &Places,
 ) -> Option<(u32, &'static str)> {
-    let work = if rule.by_contents() {
-        markers::PROJECT
-    } else {
-        // Bare repositories in there are the owner's own copies of what it downloaded.
-        markers::REPOSITORY
-    };
     let mut walk = catalog.walk(tree, places, &familiar(&tree.root));
     (0..tree.dirs.len() as u32).find_map(|dir| {
         let known = if dir == 0 {
@@ -403,17 +397,44 @@ fn must_stay(
         if item.clear == Some(Clear::Trash) {
             return None;
         }
-        let found = tree.dirs[dir as usize].markers;
-        let bare = rule.by_contents() && found & markers::BARE_GIT == markers::BARE_GIT;
-        let found = found & work;
-        let work = found != 0 && (found != markers::GIT || !is_placeholder(&tree.path(dir)));
-        if bare || work {
+        if may_be_work(rule, tree, 0, dir) {
             return Some((dir, "may hold somebody's work"));
         }
         known
             .is_some_and(|known| dir != 0 && known.safety != Safety::Safe)
             .then_some((dir, "has to stay"))
     })
+}
+
+/// Whether a folder in an item could be something that its owner did not make. `top` is the folder
+/// of the item.
+pub(crate) fn may_be_work(rule: &Rule, tree: &Tree, top: u32, dir: u32) -> bool {
+    let found = tree.dirs[dir as usize].markers;
+    if found & markers::BARE_GIT == markers::BARE_GIT && !is_mirror(rule, tree, top, dir) {
+        return true;
+    }
+    // Downloaded packages are full of project files.
+    let work = found
+        & if rule.by_contents() {
+            markers::PROJECT
+        } else {
+            markers::REPOSITORY
+        };
+    work != 0 && (work != markers::GIT || !is_placeholder(&tree.path(dir)))
+}
+
+fn is_mirror(rule: &Rule, tree: &Tree, top: u32, dir: u32) -> bool {
+    let Some(mirrors) = &rule.mirrors else {
+        return false;
+    };
+    let mut at = tree.dirs[dir as usize].parent;
+    for name in mirrors.rsplit('/') {
+        if at == top || *tree.dirs[at as usize].name != *name {
+            return false;
+        }
+        at = tree.dirs[at as usize].parent;
+    }
+    at == top && dir != top
 }
 
 /// uv puts an empty `.git` file in its cache, so that other tools do not look further up.
@@ -646,6 +667,12 @@ mod tests {
             assert!(refusal(&cache, &[]).contains("somebody's work"));
             fs::remove_dir(&repository).unwrap();
         }
+        for part in ["objects", "refs"] {
+            fs::create_dir(path.join("inner").join(part)).unwrap();
+        }
+        fs::write(path.join("inner/HEAD"), "").unwrap();
+        assert!(refusal(&cache, &[]).contains("somebody's work"));
+        fs::remove_file(path.join("inner/HEAD")).unwrap();
         // Like the one that uv makes.
         fs::write(path.join("inner/.git"), "").unwrap();
         assert!(attempt(&cache, &[]).unwrap().error.is_none());
@@ -689,11 +716,13 @@ mod tests {
         let hidden = path.ancestors().nth(2).unwrap().join(".t3/worktrees");
         fs::create_dir_all(&hidden).unwrap();
         symlink(path.join("inner"), hidden.join("demo")).unwrap();
-        // The link works, but only for programs that know its name.
-        fs::set_permissions(&hidden, fs::Permissions::from_mode(0o311)).unwrap();
-        let reason = refusal(&cache, &[]);
-        fs::set_permissions(&hidden, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(reason.contains("cannot look"), "{reason}");
+        // At first, the link works for programs that know its name.
+        for (closed, mode) in [(&*hidden, 0o311), (hidden.parent().unwrap(), 0o600)] {
+            fs::set_permissions(closed, fs::Permissions::from_mode(mode)).unwrap();
+            let reason = refusal(&cache, &[]);
+            fs::set_permissions(closed, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(reason.contains("cannot look"), "{reason}");
+        }
         assert!(path.join("inner/file").exists());
     }
 

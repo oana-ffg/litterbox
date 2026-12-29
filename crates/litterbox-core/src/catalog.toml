@@ -21,6 +21,8 @@
 #          [command] Run the owner's own cleanup command. `{path}` pins it to this folder, and
 #                    NAME=value in front of the program sets a variable.
 # quiet_days  Suggest it only when nothing inside changed for this many days.
+# mirrors  Folder in it where the owner keeps bare Git repositories that it downloads again. Any
+#          other repository could be somebody's work, so a folder with one is not cleared.
 # running  Processes that must be closed first.
 # effect   What happens after clearing it.
 # tip      How to deal with it when LitterBox does not clear it.
@@ -498,6 +500,7 @@ title = "Module cache"
 kind = "cache"
 safety = "safe"
 clear = ["GOMODCACHE={path}", "GOENV=off", "GOFLAGS=", "GOTOOLCHAIN=local", "go", "clean", "-modcache"]
+mirrors = "cache/vcs"
 what = "Go packages that were downloaded."
 effect = "Go downloads them again on the next build."
 

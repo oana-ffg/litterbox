@@ -511,19 +511,25 @@ fn parse_details(bytes: &[u8]) -> Option<Details> {
 /// Whether a Windows path names something on a drive or a share, and not the drive itself.
 #[cfg(any(windows, test))]
 fn is_item_path(path: &str) -> bool {
-    let (names, least) = match path.strip_prefix(r"\\") {
+    let share = path.strip_prefix(r"\\?\UNC\").or_else(|| {
+        let share = path.strip_prefix(r"\\")?;
+        (!share.starts_with(['?', '.'])).then_some(share)
+    });
+    let local = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let (names, least) = match (share, local.split_once(r":\")) {
         // The computer and the share come first.
-        Some(names) => (names, 3),
-        None => match path.split_once(r":\") {
-            Some((drive, names))
-                if drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic() =>
-            {
-                (names, 1)
-            }
-            _ => return false,
-        },
+        (Some(names), _) => (names, 3),
+        (None, Some((drive, names)))
+            if drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic() =>
+        {
+            (names, 1)
+        }
+        _ => return false,
     };
-    names.split('\\').count() >= least && names.split('\\').all(|name| !name.is_empty())
+    names.split('\\').count() >= least
+        && names
+            .split('\\')
+            .all(|name| !["", ".", ".."].contains(&name))
 }
 
 /// What [`parse_details`] reads, in the layout of Windows 10 and later.
@@ -678,6 +684,9 @@ mod tests {
             r"1:\bad",
             r"\\",
             r"\\server",
+            r"\\?\UNC\server",
+            r"\\?\UNC\server\share",
+            r"C:\folder\..",
             r"\\server\share",
             r"C:\",
             r"C:\a\",
@@ -685,6 +694,13 @@ mod tests {
         ] {
             assert!(!is_item_path(path), "{path}");
         }
-        assert!(is_item_path(r"C:\a") && is_item_path(r"\\server\share\a"));
+        for path in [
+            r"C:\a",
+            r"\\server\share\a",
+            r"\\?\C:\a",
+            r"\\?\UNC\server\share\a",
+        ] {
+            assert!(is_item_path(path), "{path}");
+        }
     }
 }

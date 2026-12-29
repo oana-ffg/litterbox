@@ -3,6 +3,7 @@ use crate::{
     DAY,
     apps::Apps,
     catalog::{Catalog, Clear, Kind, Match, Rule, Safety},
+    cleanup::may_be_work,
     identity,
     notes::{self, Note, Notes},
     places::{Places, familiar},
@@ -161,6 +162,7 @@ impl View {
             outer: Vec::new(),
         };
         let owner = builder.classify();
+        builder.protect_work(&owner);
         builder.protect_contents();
         let (report, order) = finish(&snapshot, builder.items);
         let item_of = owner.into_iter().map(|index| order[index]).collect();
@@ -348,6 +350,33 @@ impl Builder<'_> {
             }
         }
         item_of
+    }
+
+    /// Leaves out what cleaning would refuse anyway. It looks again, because small folders are
+    /// missing here.
+    fn protect_work(&mut self, item_of: &[usize]) {
+        let tree = &self.snapshot.tree;
+        let catalog = &self.knowledge.catalog;
+        for (dir, item) in item_of.iter().enumerate() {
+            if tree.dirs[dir].markers == 0 {
+                continue;
+            }
+            let mut at = *item;
+            while at != 0 {
+                let item = &mut self.items[at];
+                if !matches!(item.clear, None | Some(Clear::Trash))
+                    && let (Some(top), Some(rule)) = (item.dir, catalog.rule(&item.rule))
+                    && may_be_work(rule, tree, top, dir as u32)
+                {
+                    let place = familiar(&tree.path(dir as u32));
+                    item.only_explain(&format!(
+                        "{} may hold somebody's work, so LitterBox leaves it alone.",
+                        place.display()
+                    ));
+                }
+                at = self.outer[at];
+            }
+        }
     }
 
     /// Something that must stay can be inside something that may go.
@@ -750,6 +779,25 @@ pub(crate) mod tests {
         );
         assert_eq!(report.unexplained, 2 * GB);
         assert_eq!(report.owners[0].name, "Codex");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn does_not_offer_what_holds_a_repository() {
+        use crate::scan::markers::{BARE_GIT, CARGO, GIT, NODE};
+        let folders = [
+            ("Users/me/.npm/_cacache/content", GB, NODE, 0),
+            ("Users/me/.cargo/registry", GB, GIT, 0),
+            ("Users/me/.cache/uv/project", GB, CARGO | GIT, 0),
+            ("Users/me/go/pkg/mod/cache/vcs/1f", GB, BARE_GIT, 0),
+            ("Users/me/Library/Caches/pip/vcs/1f", GB, BARE_GIT, 0),
+        ];
+        let view = view("/", &folders, &mac());
+        let offered = |path: &str| view.item(path).unwrap().suggested;
+        assert!(offered("/Users/me/.npm/_cacache") && offered("/Users/me/go/pkg/mod"));
+        for kept in [".cargo/registry", ".cache/uv", "Library/Caches/pip"] {
+            assert!(!offered(&format!("/Users/me/{kept}")), "{kept}");
+        }
     }
 
     #[cfg(unix)]
