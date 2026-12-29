@@ -286,6 +286,10 @@ export async function useDemo(page: Page, label = "main", answers: Record<string
             calls.push({ command, input });
             const answer = (answers as Record<string, unknown>)[command];
             if (answer && typeof answer === "object" && "fails" in answer) throw answer.fails;
+            if (answer && typeof answer === "object" && "late" in answer) {
+              await new Promise((done) => setTimeout(done, 300));
+              return answer.late;
+            }
             return answer;
           },
         },

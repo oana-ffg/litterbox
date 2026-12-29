@@ -45,9 +45,12 @@
   /** Selections survive a reload, but a first load or a new request sets them. */
   let applied: string[] | null | undefined;
 
-  async function load() {
+  /** Counts the times the lists were loaded, so a slow old answer never replaces a newer one. */
+  let loads = 0;
+
+  async function load(turn: number) {
     const found = await attempt(api.wins, "page");
-    if (!found) return;
+    if (!found || turn !== loads) return;
     const ready = new Map(
       found.filter((win) => !win.blocked).map((win) => [win.path, tickOf(win)]),
     );
@@ -67,13 +70,16 @@
     }
     wins = found;
   }
-  async function loadTrash() {
-    trash = (await attempt(api.trash, "trash")) ?? trash;
-    const present = new Set(trash?.flatMap((drive) => drive.items.map((item) => item.identity)));
+  async function loadTrash(turn: number) {
+    const found = await attempt(api.trash, "trash");
+    if (!found || turn !== loads) return;
+    trash = found;
+    const present = new Set(trash.flatMap((drive) => drive.items.map((item) => item.identity)));
     for (const identity of chosenTrash) if (!present.has(identity)) chosenTrash.delete(identity);
   }
 
-  const shown = $derived(drive.id);
+  /** Copies of a drive can have the same id, and different drives the same letter. */
+  const shown = $derived(`${drive.id} ${drive.mount}`);
   $effect(() => {
     void shown;
     // It asks about the drive that was shown until now.
@@ -83,8 +89,9 @@
     void session.version;
     void preselect;
     void shown;
-    void load();
-    void loadTrash();
+    loads++;
+    void load(loads);
+    void loadTrash(loads);
   });
   const SECTIONS: { id: Section; title: string; what: string }[] = [
     {

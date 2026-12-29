@@ -96,7 +96,12 @@ test("takes a question back when its drive is gone", async ({ page }) => {
   await page.getByRole("button", { name: /^Code projects/ }).click();
   await expect(page.getByText(other.path)).toBeVisible();
 
-  await change(page, { overview, wins: [...wins, archived] });
+  // Gone, while a copy with the same identity stays.
+  const copy = { ...archive, id: startup.id };
+  await change(page, {
+    overview: { ...overview, drives: [startup, copy] },
+    wins: [...wins, archived],
+  });
   await page.getByLabel("Code projects: Rust build output").check();
   await ask();
   await change(page, { overview: { ...overview, drives: [startup] } }, "space");
@@ -160,6 +165,17 @@ test("forgets a tick when the folder is no longer what was ticked", async ({ pag
     await change(page, { wins: changed });
     await expect(cache).not.toBeChecked();
   }
+});
+
+test("ignores an old answer that comes late", async ({ page }) => {
+  await useDemo(page);
+  await page.getByRole("button", { name: /^Clean up/ }).click();
+  await expect(page.getByLabel("npm: Download cache")).toBeVisible();
+  await change(page, { wins: { late: [] } });
+  await change(page, { wins: wins.filter((win) => win.owner !== "npm") });
+  await expect(page.getByLabel("npm: Download cache")).toBeHidden();
+  await page.waitForTimeout(400);
+  await expect(page.getByLabel("uv (Python): Package cache")).toBeVisible();
 });
 
 test("shows only what an agent picked", async ({ page }) => {

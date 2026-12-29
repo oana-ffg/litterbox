@@ -372,15 +372,15 @@ fn run(cli: &Cli) -> Result<ExitCode> {
 
 fn absolute(path: &str) -> Result<String> {
     let path = std::path::absolute(path).with_context(|| format!("Cannot read the path {path}"))?;
-    let text = path.to_string_lossy();
+    let mut text = path.to_string_lossy().into_owned();
+    // Windows also accepts `c:\`, but scans say `C:\`.
+    if cfg!(windows) && text.as_bytes().get(1) == Some(&b':') {
+        text[..1].make_ascii_uppercase();
+    }
     let trimmed = text.trim_end_matches(['/', '\\']);
     // `/` and `C:\` keep their separator.
     let root = path.parent().is_none();
-    Ok(if root {
-        text.into_owned()
-    } else {
-        trimmed.into()
-    })
+    Ok(if root { text } else { trimmed.into() })
 }
 
 /// The scan that Ctrl-C stops. Without one, Ctrl-C ends the program as usual.
