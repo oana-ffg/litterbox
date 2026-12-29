@@ -1,4 +1,4 @@
-import type { Clear, DriveTrash, Kind, Plan, Report, Trashed, Win } from "./api";
+import type { DriveTrash, InTrash, Kind, Outcome, Plan, Report, Trashed, Win } from "./api";
 
 /** The parts of the usage bar, in the order whose colors stay distinguishable side by side. */
 export const PARTS = [
@@ -90,23 +90,26 @@ export function outermost<T extends { path: string }>(items: T[]): T[] {
   });
 }
 
-export const goesToTrash = (clear: Clear | null) => clear === "trash";
-
-/** What clearing the selection does. Things moved to the Trash free nothing yet. */
+/** What clearing the selection moves to the Trash. */
 export function selectionTotals(items: Win[]) {
   const chosen = outermost(items);
-  const trashed = chosen.filter((item) => goesToTrash(item.clear));
-  const deleted = chosen.filter((item) => !goesToTrash(item.clear));
-  return {
-    trashed: sum(trashed),
-    deleted: sum(deleted),
-    trashedCount: trashed.length,
-    deletedCount: deleted.length,
-  };
+  return { size: sum(chosen), count: chosen.length };
+}
+
+/** What to do with something in the Trash, and how to show it. */
+export type TrashPick = InTrash & { mount: string; size: number };
+
+/** What is in the Trash because of these results. */
+export function movedToTrash(outcomes: Outcome[], items: Win[]): TrashPick[] {
+  const mounts = new Map(items.map((item) => [item.path, item.mount]));
+  return outcomes.flatMap(({ path, trash, trashed }) => {
+    const mount = mounts.get(path);
+    return trash && mount ? [{ ...trash, mount, size: trashed }] : [];
+  });
 }
 
 /** What to send to the backend for the selection, per drive. */
-export function plans(items: Win[], trash: (Trashed & { mount: string })[]): Plan[] {
+export function plans(items: Win[], trash: TrashPick[]): Plan[] {
   const drives = new Map<string, Plan>();
   const drive = (mount: string) => {
     const plan = drives.get(mount) ?? { mount, items: [], trash: [] };

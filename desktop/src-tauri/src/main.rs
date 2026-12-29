@@ -54,6 +54,7 @@ fn main() {
             commands::changes,
             commands::wins,
             commands::clear,
+            commands::put_back,
             commands::trash,
             commands::start_scan,
             commands::cancel_scan,

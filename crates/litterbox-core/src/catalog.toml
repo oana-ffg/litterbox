@@ -11,15 +11,11 @@
 # file     True when the rule names a file.
 # owner    Who created it. `{app}` and `{project}` are filled in.
 # kind     cache, build, history, app, download, trash, system, project, personal, model, vm, game
-# safety   safe    LitterBox may delete it; the owner downloads or rebuilds it without being asked.
-#          check   Worth a look. It can go to the Trash after a review.
+# safety   safe    LitterBox suggests it; the owner downloads or rebuilds it without being asked.
+#          check   Worth a look. It can go after a review.
 #          keep    Personal data or data an app needs. LitterBox never removes it.
 #          system  Managed by the operating system.
-# clear    contents  Delete what is inside and keep the folder.
-#          delete    Delete the folder.
-#          trash     Move it to the Trash.
-#          [command] Run the owner's own cleanup command. `{path}` pins it to this folder, and
-#                    NAME=value in front of the program sets a variable.
+# clear    True when LitterBox may offer to move it to the Trash.
 # quiet_days  Suggest it only when nothing inside changed for this many days.
 # running  Processes that must be closed first.
 # effect   What happens after clearing it.
@@ -63,7 +59,7 @@ owner = "Codex"
 title = "Archived conversations"
 kind = "history"
 safety = "check"
-clear = "trash"
+clear = true
 what = "Transcripts of conversations you archived. Archiving only moves them here, it frees no space."
 effect = "Those archived conversations can no longer be opened."
 
@@ -85,7 +81,7 @@ owner = "Codex"
 title = "Generated images"
 kind = "history"
 safety = "check"
-clear = "trash"
+clear = true
 what = "Every image Codex generated, kept after the conversation ends."
 effect = "The images disappear from old conversations."
 
@@ -96,7 +92,7 @@ owner = "Codex"
 title = "Worktrees"
 kind = "project"
 safety = "check"
-clear = "trash"
+clear = true
 what = "Separate working copies of your repositories that Codex made for its threads."
 effect = "Work that was never committed or pushed is lost once the Trash is emptied."
 
@@ -172,7 +168,7 @@ owner = "T3 Code"
 title = "Scratch: {thread}"
 kind = "project"
 safety = "check"
-clear = "trash"
+clear = true
 what = "The working folder of one T3 thread without a project."
 effect = "The thread stays, but its files are gone once the Trash is emptied. That includes commits that were never pushed."
 
@@ -183,7 +179,7 @@ owner = "T3 Code"
 title = "Worktree: {project}/{worktree}"
 kind = "project"
 safety = "check"
-clear = "trash"
+clear = true
 what = "A separate working copy of a repository that T3 made for one thread. Most of it is usually dependencies and build output."
 effect = "The thread loses its files, including work that was never pushed."
 
@@ -213,7 +209,7 @@ owner = "T3 Code"
 title = "Logs"
 kind = "cache"
 safety = "check"
-clear = "trash"
+clear = true
 what = "Diagnostic logs of T3 and the agents it runs."
 effect = "Old problems can no longer be traced in the logs."
 
@@ -251,7 +247,7 @@ owner = "Codex"
 title = "Downloaded runtimes"
 kind = "cache"
 safety = "check"
-clear = "trash"
+clear = true
 running = ["codex", "ChatGPT"]
 what = "Python and Node bundles Codex downloaded to run its tools."
 effect = "Codex downloads the current one again when it needs it."
@@ -264,7 +260,7 @@ owner = "uv (Python)"
 title = "Package cache"
 kind = "cache"
 safety = "safe"
-clear = ["uv", "cache", "clean", "--cache-dir", "{path}"]
+clear = true
 running = ["uv"]
 what = "Python packages uv downloaded. Projects often share these files, so clearing it can free less than its size."
 effect = "uv downloads packages again the next time a project needs them."
@@ -276,7 +272,7 @@ owner = "uv (Python)"
 title = "Package cache"
 kind = "cache"
 safety = "safe"
-clear = ["uv", "cache", "clean", "--cache-dir", "{path}"]
+clear = true
 running = ["uv"]
 what = "Python packages uv downloaded."
 effect = "uv downloads packages again the next time a project needs them."
@@ -297,7 +293,7 @@ owner = "npm"
 title = "Download cache"
 kind = "cache"
 safety = "safe"
-clear = "contents"
+clear = true
 what = "Every package npm has downloaded."
 effect = "The next npm install downloads its packages again."
 
@@ -308,7 +304,7 @@ owner = "npm"
 title = "Download cache"
 kind = "cache"
 safety = "safe"
-clear = "contents"
+clear = true
 what = "Every package npm has downloaded."
 effect = "The next npm install downloads its packages again."
 
@@ -319,7 +315,7 @@ owner = "npm"
 title = "npx tools"
 kind = "cache"
 safety = "safe"
-clear = "delete"
+clear = true
 quiet_days = 2
 what = "Tools that were run once with npx. `npm cache clean` leaves these behind."
 effect = "npx downloads the tool again the next time it runs."
@@ -331,7 +327,7 @@ owner = "npm"
 title = "npx tools"
 kind = "cache"
 safety = "safe"
-clear = "delete"
+clear = true
 quiet_days = 2
 what = "Tools that were run once with npx. `npm cache clean` leaves these behind."
 effect = "npx downloads the tool again the next time it runs."
@@ -363,7 +359,7 @@ owner = "Homebrew"
 title = "Downloaded installers"
 kind = "cache"
 safety = "safe"
-clear = "contents"
+clear = true
 what = "Installers Homebrew keeps after installing or updating."
 effect = "Nothing changes for installed tools."
 
@@ -385,7 +381,7 @@ owner = "pip (Python)"
 title = "Package cache"
 kind = "cache"
 safety = "safe"
-clear = "contents"
+clear = true
 what = "Python packages pip downloaded."
 effect = "pip downloads them again when needed."
 
@@ -396,7 +392,7 @@ owner = "pip (Python)"
 title = "Package cache"
 kind = "cache"
 safety = "safe"
-clear = "contents"
+clear = true
 what = "Python packages pip downloaded."
 effect = "pip downloads them again when needed."
 
@@ -407,7 +403,7 @@ owner = "Xcode"
 title = "Swift package cache"
 kind = "cache"
 safety = "check"
-clear = "trash"
+clear = true
 running = ["Xcode", "xcodebuild", "swift-build"]
 what = "Swift packages that Xcode and Swift downloaded."
 effect = "They are downloaded again on the next build. It holds checkouts of packages, so changes you made in one of those go too."
@@ -419,7 +415,7 @@ owner = "Playwright"
 title = "Test browsers"
 kind = "cache"
 safety = "check"
-clear = "trash"
+clear = true
 what = "Complete copies of Chromium, Firefox and WebKit for browser tests. Each Playwright version brings its own set."
 effect = "Tests fail until `npx playwright install` downloads the browsers again."
 
@@ -430,7 +426,7 @@ owner = "Playwright"
 title = "Test browsers"
 kind = "cache"
 safety = "check"
-clear = "trash"
+clear = true
 what = "Complete copies of Chromium, Firefox and WebKit for browser tests. Each Playwright version brings its own set."
 effect = "Tests fail until `npx playwright install` downloads the browsers again."
 
@@ -441,7 +437,7 @@ owner = "Puppeteer"
 title = "Test browsers"
 kind = "cache"
 safety = "check"
-clear = "trash"
+clear = true
 what = "Copies of Chrome that Puppeteer downloaded."
 effect = "Puppeteer needs to download Chrome again."
 
@@ -452,7 +448,7 @@ owner = "Hugging Face"
 title = "Downloaded AI models"
 kind = "model"
 safety = "check"
-clear = "trash"
+clear = true
 what = "Models and datasets downloaded by Python tools."
 effect = "Tools that use a model download it again, which can take a while."
 
@@ -463,7 +459,7 @@ owner = "Rust"
 title = "Downloaded crates"
 kind = "cache"
 safety = "safe"
-clear = "contents"
+clear = true
 running = ["cargo", "rustc"]
 what = "Source code of every Rust dependency you have built."
 effect = "Cargo downloads the crates again on the next build."
@@ -475,7 +471,7 @@ owner = "Rust"
 title = "Downloaded crates (Git)"
 kind = "cache"
 safety = "check"
-clear = "trash"
+clear = true
 running = ["cargo", "rustc"]
 what = "Rust dependencies that come straight from Git."
 effect = "Cargo downloads them again on the next build. It holds checkouts of packages, so changes you made in one of those go too."
@@ -497,7 +493,7 @@ owner = "Go"
 title = "Module cache"
 kind = "cache"
 safety = "safe"
-clear = ["GOMODCACHE={path}", "GOENV=off", "GOFLAGS=", "GOTOOLCHAIN=local", "go", "clean", "-modcache"]
+clear = true
 what = "Go packages that were downloaded."
 effect = "Go downloads them again on the next build."
 
@@ -508,7 +504,7 @@ owner = "Go"
 title = "Build cache"
 kind = "cache"
 safety = "safe"
-clear = "contents"
+clear = true
 what = "Compiled Go packages."
 effect = "The next Go build is slower."
 
@@ -519,7 +515,7 @@ owner = "Gradle"
 title = "Build cache"
 kind = "cache"
 safety = "safe"
-clear = "contents"
+clear = true
 running = ["java"]
 what = "Dependencies and build results for Android and Java projects."
 effect = "The next build downloads and compiles more."
@@ -531,7 +527,7 @@ owner = ".NET"
 title = "NuGet packages"
 kind = "cache"
 safety = "safe"
-clear = "contents"
+clear = true
 running = ["dotnet", "devenv", "MSBuild"]
 what = "Every NuGet package your .NET projects use."
 effect = "The next restore downloads them again."
@@ -624,7 +620,7 @@ owner = "Xcode"
 title = "Build output (DerivedData)"
 kind = "build"
 safety = "check"
-clear = "trash"
+clear = true
 running = ["Xcode", "xcodebuild"]
 what = "Compiled apps, indexes and logs for every project built with Xcode."
 effect = "The next build of each project starts from scratch. It holds checkouts of packages, so changes you made in one of those go too."
@@ -636,7 +632,7 @@ owner = "Xcode"
 title = "Debug symbols: {device}"
 kind = "cache"
 safety = "check"
-clear = "trash"
+clear = true
 running = ["Xcode"]
 what = "Debug symbols for one device on one iOS version. A new set arrives with every iOS update, and old ones stay."
 effect = "Xcode copies the symbols again when that device connects. Symbols for an iOS version you no longer have are not coming back."
@@ -648,7 +644,7 @@ owner = "Xcode"
 title = "App archives"
 kind = "history"
 safety = "check"
-clear = "trash"
+clear = true
 what = "Builds you archived for release, with the symbols needed to read their crash reports."
 effect = "Crash reports from those releases can no longer be decoded."
 
@@ -669,7 +665,7 @@ owner = "iOS Simulator"
 title = "Cache"
 kind = "cache"
 safety = "safe"
-clear = "contents"
+clear = true
 running = ["Simulator"]
 what = "Prepared system files that let simulators start faster."
 effect = "The next simulator start is slower."
@@ -694,7 +690,7 @@ owner = "Code projects"
 title = "Rust build output: {project}"
 kind = "build"
 safety = "safe"
-clear = "delete"
+clear = true
 quiet_days = 3
 running = ["cargo", "rustc"]
 what = "Compiled Rust code. It is often several GB per project."
@@ -708,7 +704,7 @@ owner = "Code projects"
 title = "Node packages: {project}"
 kind = "build"
 safety = "check"
-clear = "trash"
+clear = true
 quiet_days = 14
 what = "Packages installed for one JavaScript project."
 effect = "Nothing in the project runs until you use its install command again. That includes scripts that run on a schedule."
@@ -721,7 +717,7 @@ owner = "Code projects"
 title = "Python environment: {project}"
 kind = "build"
 safety = "check"
-clear = "trash"
+clear = true
 quiet_days = 14
 what = "A Python installation with the packages of one project. Some tools keep your own scripts in the same folder, so look inside first."
 effect = "The project cannot run until its environment is created again."
@@ -734,7 +730,7 @@ owner = "Code projects"
 title = ".NET build files: {project}"
 kind = "build"
 safety = "check"
-clear = "trash"
+clear = true
 quiet_days = 3
 running = ["dotnet", "devenv", "MSBuild"]
 what = "Intermediate files from .NET builds."
@@ -747,7 +743,7 @@ owner = "Code projects"
 title = "Xcode build output: {project}"
 kind = "build"
 safety = "check"
-clear = "trash"
+clear = true
 quiet_days = 3
 running = ["Xcode", "xcodebuild"]
 what = "Compiled apps and logs that a project keeps in its own folder."
@@ -761,7 +757,7 @@ owner = "Code projects"
 title = "Swift build output: {project}"
 kind = "build"
 safety = "check"
-clear = "trash"
+clear = true
 quiet_days = 3
 running = ["swift-build", "xcodebuild"]
 what = "Compiled code of a Swift package."
@@ -775,7 +771,7 @@ owner = "Code projects"
 title = "Cache: {name}"
 kind = "cache"
 safety = "check"
-clear = "trash"
+clear = true
 quiet_days = 3
 what = "The tool that made this folder marked it as a cache, so it can be rebuilt."
 effect = "The tool that uses it is slower the next time."
@@ -836,7 +832,7 @@ owner = "{app}"
 title = "Cache"
 kind = "cache"
 safety = "check"
-clear = "trash"
+clear = true
 what = "Temporary files this app keeps to work faster. Apps are supposed to recreate them."
 effect = "The app may be slower or download things again at first."
 
@@ -847,7 +843,7 @@ owner = "{app}"
 title = "Leftover update"
 kind = "cache"
 safety = "safe"
-clear = "contents"
+clear = true
 quiet_days = 2
 what = "An update this app downloaded and unpacked."
 effect = "Nothing changes. The app downloads the next update as usual."
@@ -859,7 +855,7 @@ owner = "Google Chrome"
 title = "Browser cache"
 kind = "cache"
 safety = "safe"
-clear = "contents"
+clear = true
 running = ["Google Chrome"]
 what = "Copies of websites you visited. Bookmarks, passwords and sign-ins are stored elsewhere."
 effect = "Websites load a little slower the first time."
@@ -882,7 +878,7 @@ owner = "macOS"
 title = "Logs and crash reports"
 kind = "cache"
 safety = "check"
-clear = "trash"
+clear = true
 what = "Diagnostic logs of your apps."
 effect = "Old crashes can no longer be investigated."
 
@@ -1063,7 +1059,7 @@ title = "Trash"
 kind = "trash"
 safety = "keep"
 what = "Files you or your agents threw away. They keep using space until the Trash is emptied."
-tip = "Empty this drive's Trash from the Trash tab."
+tip = "Empty this drive's Trash under Clean up."
 
 [[rule]]
 id = "volume.trash"
@@ -1074,7 +1070,7 @@ title = "Trash on this drive"
 kind = "trash"
 safety = "keep"
 what = "Every drive has its own Trash. Files deleted from this drive stay here until it is emptied."
-tip = "Empty this drive's Trash from the Trash tab."
+tip = "Empty this drive's Trash under Clean up."
 
 [[rule]]
 id = "volume.spotlight"
@@ -1175,7 +1171,7 @@ owner = "Windows"
 title = "Temporary files"
 kind = "cache"
 safety = "check"
-clear = "trash"
+clear = true
 quiet_days = 7
 what = "Working files that programs left behind."
 effect = "Nothing, once the programs that made them have finished. Some people and agents keep work here, so look first."
@@ -1187,7 +1183,7 @@ owner = "Windows"
 title = "Crash dumps"
 kind = "cache"
 safety = "check"
-clear = "trash"
+clear = true
 what = "Memory snapshots of programs that crashed."
 effect = "Those crashes can no longer be investigated."
 
@@ -1198,7 +1194,7 @@ owner = "NVIDIA"
 title = "Shader cache"
 kind = "cache"
 safety = "safe"
-clear = "contents"
+clear = true
 what = "Prepared graphics code for your games."
 effect = "Games may stutter briefly the first time you play them."
 
@@ -1305,7 +1301,7 @@ title = "Recycle Bin"
 kind = "trash"
 safety = "keep"
 what = "Files you or your agents threw away. They keep using space until the Recycle Bin is emptied."
-tip = "Empty this drive's Recycle Bin from the Trash tab."
+tip = "Empty this drive's Recycle Bin under Clean up."
 
 [[rule]]
 id = "win.volumeinfo"

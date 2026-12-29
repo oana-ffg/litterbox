@@ -2,7 +2,7 @@
 use crate::{
     DAY,
     apps::Apps,
-    catalog::{Catalog, Clear, Kind, Match, Rule, Safety},
+    catalog::{Catalog, Kind, Match, Rule, Safety},
     cleanup::may_be_work,
     identity,
     notes::{self, Note, Notes},
@@ -42,7 +42,8 @@ pub struct Item {
     /// What removing the whole folder frees. Less than `total` when other files share its blocks.
     pub freeable: u64,
     pub modified: i64,
-    pub clear: Option<Clear>,
+    /// Whether it can be moved to the Trash.
+    pub clear: bool,
     pub running: Vec<String>,
     /// Changed so recently that it is probably in use.
     pub recent: bool,
@@ -56,7 +57,7 @@ impl Item {
     /// For things LitterBox can explain but not vouch for.
     fn only_explain(&mut self, reason: &str) {
         self.safety = Safety::Keep;
-        self.clear = None;
+        self.clear = false;
         self.effect = None;
         self.suggested = false;
         self.tip = Some(reason.into());
@@ -364,7 +365,7 @@ impl Builder<'_> {
             let mut at = *item;
             while at != 0 {
                 let item = &mut self.items[at];
-                if !matches!(item.clear, None | Some(Clear::Trash))
+                if item.safety == Safety::Safe
                     && let Some(rule) = catalog.rule(&item.rule)
                     && may_be_work(rule, tree, dir as u32)
                 {
@@ -388,7 +389,7 @@ impl Builder<'_> {
             let mut at = index;
             while at != 0 {
                 at = self.outer[at];
-                if !matches!(self.items[at].clear, None | Some(Clear::Trash)) {
+                if self.items[at].safety == Safety::Safe && self.items[at].clear {
                     let reason = format!("{} is inside it.", self.items[index].path);
                     self.items[at].only_explain(&reason);
                 }
@@ -470,7 +471,7 @@ impl Builder<'_> {
             total: size,
             freeable,
             modified,
-            clear: rule.clear.clone(),
+            clear: rule.clear,
             running: rule.running.clone(),
             recent,
             suggested: rule.safety == Safety::Safe && !recent,
@@ -479,7 +480,7 @@ impl Builder<'_> {
             dir,
         });
         if found.relocated
-            && rule.clear.is_some()
+            && rule.clear
             && let Some(item) = self.items.last_mut()
         {
             item.only_explain("It was moved here from its usual place and replaced by a link. LitterBox leaves it alone, because it cannot tell what else is in it.");
@@ -819,7 +820,7 @@ pub(crate) mod tests {
         let view = view("/", &folders, &knowledge);
         let moved = view.item(home.join("unrelated").to_str().unwrap()).unwrap();
         assert_eq!((moved.rule.as_str(), moved.suggested), ("npm.cache", false));
-        assert_eq!((moved.safety, &moved.clear), (Safety::Keep, &None));
+        assert_eq!((moved.safety, moved.clear), (Safety::Keep, false));
 
         let item = |safety, clear| Item {
             safety,
@@ -830,18 +831,17 @@ pub(crate) mod tests {
             snapshot: &view.snapshot,
             knowledge: &knowledge,
             items: vec![
-                item(Safety::Keep, None),
-                item(Safety::Safe, Some(Clear::Contents)),
-                item(Safety::Safe, Some(Clear::Delete)),
-                item(Safety::Check, Some(Clear::Trash)),
-                item(Safety::Keep, None),
+                item(Safety::Keep, false),
+                item(Safety::Safe, true),
+                item(Safety::Safe, true),
+                item(Safety::Check, true),
+                item(Safety::Keep, false),
             ],
             outer: vec![0, 0, 1, 0, 1],
         };
         builder.protect_contents();
-        let clears: Vec<_> = builder.items.iter().map(|item| &item.clear).collect();
-        let (delete, trash) = (Some(Clear::Delete), Some(Clear::Trash));
-        assert_eq!(clears, [&None, &None, &delete, &trash, &None]);
+        let clears: Vec<_> = builder.items.iter().map(|item| item.clear).collect();
+        assert_eq!(clears, [false, false, true, true, false]);
     }
 
     #[test]

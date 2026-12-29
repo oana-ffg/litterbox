@@ -7,7 +7,8 @@ macOS and Windows, from the menu bar or the system tray.
   whether it can go, and what happens if it does. Folders it does not know can be handed to an AI
   agent with one click, and the agent's answer is saved for next time.
 - **Clears the easy things.** Caches and build output that come back by themselves are ticked for
-  you. Anything uncertain goes to the Trash instead. Trash is listed per drive and per day.
+  you. Whatever you clear moves to the Trash first, with one button to put it back and one to empty
+  it. Trash is listed per drive and per day.
 - **Shows what grew.** Scans are kept, so "where did my space go this time?" has an answer.
 - **Warns in time.** By default when a drive has 20% and 10% free.
 - **Counts correctly.** APFS clones and hard links count once, and files that are only in iCloud or
@@ -23,13 +24,13 @@ litterbox status                    # free space on every drive
 litterbox report --json             # what uses the space, by owner
 litterbox explain ~/.codex --json   # what a folder is, and what is in it
 litterbox changes --days 7          # what grew and shrank
-litterbox wins                      # what can be cleared
+litterbox wins                      # what can go
 litterbox open --select <paths>     # tick items in the app for a person to clear
 litterbox note <path> --title "..." --what "..." --safety check --by "Claude"
 ```
 
 `litterbox clean` only shows a plan. `--apply` works after "Agents may clear safe items" is turned
-on in the settings, and then only for items that are safe and not in use.
+on in the settings, and then only moves items to the Trash that are safe and not in use.
 
 ## Privacy
 

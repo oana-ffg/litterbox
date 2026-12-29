@@ -29,7 +29,8 @@ use std::{
 /// Finds out what fills your drives, explains it, and clears what is safe to clear.
 ///
 /// Answers come from the last saved scan, so they are instant. Every answer says how old that
-/// scan is; add --fresh to scan first. Nothing is deleted unless you run `clean --apply`.
+/// scan is; add --fresh to scan first. Only `clean --apply` changes anything on your drives: it moves
+/// things to the Trash.
 #[derive(Parser)]
 #[command(version, max_term_width = 100)]
 struct Cli {
@@ -76,7 +77,7 @@ enum Commands {
     },
     /// List what can be cleared on every drive
     Wins,
-    /// Clear items from `wins`. Only shows what would happen unless --apply is given
+    /// Move items from `wins` to the Trash. Only shows what would happen unless --apply is given
     Clean {
         /// Paths from `wins`
         paths: Vec<String>,
@@ -300,7 +301,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             for volume in &context.volumes {
                 drives.push(output::Trash {
                     mount: &volume.mount,
-                    items: trash::list(volume)?,
+                    items: trash::list(store, volume)?,
                 });
             }
             if cli.json {
@@ -470,7 +471,8 @@ fn clean(
     let mut outcomes = Vec::new();
     for (view, items) in &chosen {
         let choices: Vec<cleanup::Choice> = items.iter().map(|item| (*item).into()).collect();
-        outcomes.extend(cleanup::clear(view, &choices, &knowledge, |_| ()));
+        let cleared = cleanup::clear(view, &choices, &knowledge, &context.store, |_| ());
+        outcomes.extend(cleared);
     }
     if cli.json {
         print_json(&outcomes)?

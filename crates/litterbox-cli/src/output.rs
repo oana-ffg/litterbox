@@ -226,7 +226,7 @@ pub fn wins(items: &[&Item]) {
 }
 
 pub fn plan(items: &[&Item]) {
-    println!("Nothing was changed. With --apply, this would clear:");
+    println!("Nothing was changed. With --apply, this would move to the Trash:");
     for item in items {
         let effect = item.effect.as_deref().unwrap_or_default();
         println!(
@@ -241,18 +241,21 @@ pub fn plan(items: &[&Item]) {
 
 pub fn outcomes(outcomes: &[Outcome]) {
     for outcome in outcomes {
-        let size = human(outcome.freed + outcome.trashed);
+        let size = human(outcome.trashed);
         match &outcome.error {
             None => println!("{size:>9}  {}", outcome.title),
             Some(error) => println!("{size:>9}  {}: {error}", outcome.title),
         }
     }
-    let sum = |part: fn(&Outcome) -> u64| human(outcomes.iter().map(part).sum());
-    println!(
-        "{} freed, {} moved to the Trash.",
-        sum(|outcome| outcome.freed),
-        sum(|outcome| outcome.trashed)
-    );
+    let trashed = outcomes.iter().map(|outcome| outcome.trashed).sum();
+    println!("{} moved to the Trash.", human(trashed));
+    if trashed > 0 {
+        let known = outcomes.iter().filter(|outcome| outcome.trash.is_some());
+        println!(
+            "It uses space until the Trash is emptied. The app can put back {}.",
+            human(known.map(|outcome| outcome.trashed).sum())
+        );
+    }
 }
 
 pub fn trash(drives: &[Trash]) {

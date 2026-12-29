@@ -6,6 +6,7 @@ import {
   groupTrash,
   groupWins,
   mountOf,
+  movedToTrash,
   outermost,
   plans,
   selectionTotals,
@@ -28,7 +29,7 @@ const win = (path: string, extra: Partial<Win> = {}): Win => ({
   total: 1e9,
   freeable: 1e9,
   modified: 0,
-  clear: "delete",
+  clear: true,
   recent: false,
   suggested: true,
   note: null,
@@ -43,7 +44,7 @@ describe("clean-up list", () => {
       win("/a/target"),
       win("/b/target", { freeable: 5e9 }),
       win("/c/target", { recent: true, suggested: false }),
-      win("/logs", { rule: "mac.logs", safety: "check", suggested: false, clear: "trash" }),
+      win("/logs", { rule: "mac.logs", safety: "check", suggested: false }),
     ]);
     expect(groups.map((group) => [group.section, group.items.length])).toEqual([
       ["ready", 2],
@@ -53,11 +54,10 @@ describe("clean-up list", () => {
   });
 
   it("sends exactly what was shown, per drive", () => {
-    const old = { name: "x", original: null, size: 1, trashed_at: 7 };
     expect(
       plans(
         [win("/a"), win("/a/target"), win("/Volumes/X/b", { mount: "/Volumes/X", rule: "npm" })],
-        [{ ...old, path: "/T/x", identity: "id x", mount: "/" }],
+        [{ path: "/T/x", identity: "id x", mount: "/", size: 1 }],
       ),
     ).toEqual([
       {
@@ -73,19 +73,28 @@ describe("clean-up list", () => {
     ]);
   });
 
+  it("knows where cleared folders went", () => {
+    const trash = { path: "/Volumes/X/.Trashes/501/b", identity: "id in trash" };
+    const outcome = { title: "", freed: 0, error: null };
+    expect(
+      movedToTrash(
+        [
+          { ...outcome, path: "/Volumes/X/b", trashed: 5, trash },
+          { ...outcome, path: "/a", trashed: 0, trash: null, error: "in use" },
+        ],
+        [win("/a"), win("/Volumes/X/b", { mount: "/Volumes/X" })],
+      ),
+    ).toEqual([{ ...trash, mount: "/Volumes/X", size: 5 }]);
+  });
+
   it("does not count a folder inside another selected folder twice", () => {
     const items = [
-      win("/scratch/x", { clear: "trash", freeable: 3e9 }),
+      win("/scratch/x", { freeable: 3e9 }),
       win("/scratch/x/repo/target"),
       win("/scratch/xy/target"),
     ];
     expect(outermost(items).map((item) => item.path)).toEqual(["/scratch/x", "/scratch/xy/target"]);
-    expect(selectionTotals(items)).toEqual({
-      trashed: 3e9,
-      deleted: 1e9,
-      trashedCount: 1,
-      deletedCount: 1,
-    });
+    expect(selectionTotals(items)).toEqual({ size: 4e9, count: 2 });
   });
 });
 
