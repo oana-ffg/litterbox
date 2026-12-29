@@ -23,6 +23,7 @@ use windows_sys::Win32::{
 };
 
 const BUFFER: usize = 256 * 1024;
+const RECALLED: u32 = FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
 /// Seconds between the Windows (1601) and Unix (1970) epochs.
 const EPOCH_OFFSET: i64 = 11_644_473_600;
 
@@ -62,6 +63,8 @@ pub(super) fn place_of(path: &Path) -> io::Result<Place> {
         device: found.dwVolumeSerialNumber.into(),
         file: u64::from(found.nFileIndexHigh) << 32 | u64::from(found.nFileIndexLow),
         links: found.nNumberOfLinks.into(),
+        elsewhere: found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0
+            && found.dwFileAttributes & RECALLED != 0,
     })
 }
 
@@ -140,7 +143,7 @@ fn entry(info: &FILE_ID_BOTH_DIR_INFO, name: Box<str>) -> Entry {
         let foreign = has(FILE_ATTRIBUTE_REPARSE_POINT) && !is_cloud_tag(info.EaSize);
         let contents = if foreign {
             Contents::Link
-        } else if has(FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) {
+        } else if has(RECALLED) {
             // Listing it would download the list.
             Contents::Elsewhere
         } else {

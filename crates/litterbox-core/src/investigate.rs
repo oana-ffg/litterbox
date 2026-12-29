@@ -13,8 +13,14 @@ const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'~');
 const COMPUTER: &str = if cfg!(windows) { "Windows PC" } else { "Mac" };
 
-/// A path as one word for a shell, whatever characters are in it. Names come from other programs.
+/// A path as one word for a shell, whatever characters are in it. Names come from other programs,
+/// so one that could end the word or the command around it is left for the agent to fill in.
 fn quote(path: &str) -> String {
+    // PowerShell also ends a word at curly quotes.
+    let curly = |letter: char| cfg!(windows) && ('\u{2018}'..='\u{201b}').contains(&letter);
+    if path.contains(|letter: char| letter.is_control() || letter == '`' || curly(letter)) {
+        return "<path>".into();
+    }
     let escaped = if cfg!(windows) { "''" } else { r"'\''" };
     format!("'{}'", path.replace('\'', escaped))
 }
@@ -86,6 +92,12 @@ pub fn link(prompt: &str, settings: &Settings) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_cannot_end_the_command() {
+        assert_eq!(quote("/a`\nrm"), "<path>");
+        assert_eq!(quote("/a\u{2019}; b") == "<path>", cfg!(windows));
+    }
 
     #[cfg(unix)]
     #[test]

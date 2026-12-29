@@ -10,6 +10,7 @@
     groupWins,
     plans,
     selectionTotals,
+    tickOf,
     type Group,
     type Section,
     type TrashGroup,
@@ -27,7 +28,7 @@
 
   let wins = $state<Win[] | null>(null);
   let trash = $state<DriveTrash[] | null>(null);
-  /** Identities, so something new under the same name is not chosen. */
+  /** Ticks and identities, so something new under the same name is not chosen. */
   const chosen = new SvelteSet<string>();
   const chosenTrash = new SvelteSet<string>();
   const open = new SvelteSet<string>();
@@ -46,7 +47,7 @@
     const found = await attempt(api.wins, "page");
     if (!found) return;
     const ready = new Map(
-      found.filter((win) => !win.blocked).map((win) => [win.path, win.identity]),
+      found.filter((win) => !win.blocked).map((win) => [win.path, tickOf(win)]),
     );
     if (applied === undefined || applied !== preselect) {
       applied = preselect;
@@ -54,13 +55,13 @@
       const wanted =
         preselect ?? found.filter((win) => win.suggested && !win.blocked).map((win) => win.path);
       for (const path of wanted) {
-        const identity = ready.get(path);
-        if (identity) chosen.add(identity);
+        const tick = ready.get(path);
+        if (tick) chosen.add(tick);
       }
       unknown = wanted.filter((path) => !ready.has(path));
     } else {
       const present = new Set(ready.values());
-      for (const identity of chosen) if (!present.has(identity)) chosen.delete(identity);
+      for (const tick of chosen) if (!present.has(tick)) chosen.delete(tick);
     }
     wins = found;
   }
@@ -100,7 +101,7 @@
   ];
   const groups = $derived(groupWins(wins ?? []));
   const trashGroups = $derived((trash ?? []).flatMap((drive) => groupTrash(drive)));
-  const picked = $derived((wins ?? []).filter((win) => chosen.has(win.identity)));
+  const picked = $derived((wins ?? []).filter((win) => chosen.has(tickOf(win))));
   const totals = $derived(selectionTotals(picked));
   const pickedTrash = $derived(
     (trash ?? []).flatMap((drive) =>
@@ -148,7 +149,7 @@
     results = (await attempt(() => api.clear(plans(items, trash)))) ?? null;
     working = false;
     if (results) {
-      for (const { identity } of items) chosen.delete(identity);
+      for (const item of items) chosen.delete(tickOf(item));
       for (const { identity } of trash) chosenTrash.delete(identity);
     }
   }
@@ -216,11 +217,7 @@
             {const single = $derived(group.items.length === 1 ? group.items[0] : null)}
             <li>
               <div class="row">
-                {@render box(
-                  chosen,
-                  free(group).map((item) => item.identity),
-                  `${group.owner}: ${group.title}`,
-                )}
+                {@render box(chosen, free(group).map(tickOf), `${group.owner}: ${group.title}`)}
                 <button
                   class="plain grow"
                   aria-expanded={open.has(group.key)}
@@ -247,7 +244,7 @@
                       {#each group.items as item (item.path)}
                         <li>
                           <div class="row small">
-                            {@render box(chosen, item.blocked ? [] : [item.identity], item.path)}
+                            {@render box(chosen, item.blocked ? [] : [tickOf(item)], item.path)}
                             <button
                               class="plain grow"
                               aria-expanded={details === item.path}

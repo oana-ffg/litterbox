@@ -62,12 +62,12 @@ describe("clean-up list", () => {
     ).toEqual([
       {
         mount: "/",
-        items: [{ path: "/a", rule: "build.cargo", identity: "id /a" }],
+        items: [{ path: "/a", rule: "build.cargo", identity: "id /a", recent: false }],
         trash: [{ path: "/T/x", identity: "id x" }],
       },
       {
         mount: "/Volumes/X",
-        items: [{ path: "/Volumes/X/b", rule: "npm", identity: "id /Volumes/X/b" }],
+        items: [{ path: "/Volumes/X/b", rule: "npm", identity: "id /Volumes/X/b", recent: false }],
         trash: [],
       },
     ]);
@@ -109,7 +109,7 @@ it("adds up the usage bar to the used space", () => {
 it("groups the Trash by day", () => {
   const now = new Date(2026, 11, 29, 9);
   const at = (day: number, hour: number) => new Date(2026, 11, day, hour).getTime() / 1000;
-  const items = [at(29, 1), at(28, 23), at(28, 1), at(24, 5), at(1, 0)].map(
+  const items = [at(29, 1), at(28, 23), at(28, 1), at(24, 5), at(1, 0), null].map(
     (trashed_at, index) => ({
       path: `${index}`,
       identity: `${index}`,
@@ -125,6 +125,7 @@ it("groups the Trash by day", () => {
     ["Yesterday", 2],
     ["Last 7 days", 1],
     ["Last 30 days", 1],
+    ["No date", 1],
   ]);
 });
 

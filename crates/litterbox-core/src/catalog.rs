@@ -73,9 +73,6 @@ pub struct Rule {
     #[serde(default)]
     pub running: Vec<String>,
     pub quiet_days: Option<u32>,
-    /// The owner keeps its own copies of Git repositories in it.
-    #[serde(default)]
-    pub repositories: bool,
 }
 
 /// Part of a folder-name pattern.
@@ -316,17 +313,20 @@ impl Catalog {
     }
 
     fn best(&self, active: &[Active], file: bool) -> Option<Match> {
-        active
-            .iter()
-            .filter(|state| {
+        let complete = || {
+            active.iter().filter(|state| {
                 let pattern = &self.patterns[state.pattern];
                 pattern.names.len() == state.depth && self.rules[pattern.rule].file == file
             })
+        };
+        // Whatever explains the folder best, something else may have been moved into it.
+        let relocated = complete().any(|state| self.patterns[state.pattern].relocated);
+        complete()
             .max_by_key(|state| self.patterns[state.pattern].weight)
             .map(|state| Match {
                 rule: self.patterns[state.pattern].rule,
                 captures: state.captures.clone(),
-                relocated: self.patterns[state.pattern].relocated,
+                relocated,
             })
     }
 

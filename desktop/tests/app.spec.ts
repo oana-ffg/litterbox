@@ -48,7 +48,7 @@ test("ticks only what is safe and free to clear, and asks before clearing", asyn
   expect(plans[0].trash.map((item) => item.path)).toEqual(["/Users/sam/.Trash/old-build"]);
 });
 
-test("forgets a tick when another folder takes the place of the ticked one", async ({ page }) => {
+test("forgets a tick when the folder is no longer what was ticked", async ({ page }) => {
   await useDemo(page);
   await page.getByRole("button", { name: /^Clean up/ }).click();
   const cache = page.getByLabel("npm: Download cache");
@@ -57,9 +57,13 @@ test("forgets a tick when another folder takes the place of the ticked one", asy
   await change(page, { wins: same });
   await expect(page.getByText("3.0 GB", { exact: true })).toBeVisible();
   await expect(cache).toBeChecked();
-  const replaced = wins.map((win) => (win.owner === "npm" ? { ...win, identity: "new" } : win));
-  await change(page, { wins: replaced });
-  await expect(cache).not.toBeChecked();
+  for (const news of [{ identity: "new" }, { recent: true }]) {
+    await change(page, { wins });
+    await cache.check();
+    const changed = wins.map((win) => (win.owner === "npm" ? { ...win, ...news } : win));
+    await change(page, { wins: changed });
+    await expect(cache).not.toBeChecked();
+  }
 });
 
 test("shows only what an agent picked", async ({ page }) => {

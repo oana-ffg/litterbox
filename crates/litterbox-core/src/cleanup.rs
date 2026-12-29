@@ -32,6 +32,8 @@ pub struct Choice {
     /// What it was at that moment, and which folder.
     pub rule: String,
     pub identity: Option<String>,
+    /// Whether it was shown as used recently. A choice made before that does not cover it.
+    pub recent: bool,
 }
 impl From<&Item> for Choice {
     fn from(item: &Item) -> Self {
@@ -39,6 +41,7 @@ impl From<&Item> for Choice {
             path: item.path.clone(),
             rule: item.rule.clone(),
             identity: item.identity.clone(),
+            recent: item.recent,
         }
     }
 }
@@ -346,10 +349,7 @@ fn recognise(item: &Item, tree: &Tree, knowledge: &Knowledge) -> Result<()> {
             item.group
         );
     }
-    // What goes to the Trash can be put back.
-    if item.clear != Some(Clear::Trash)
-        && let Some((kept, reason)) = must_stay(rule, tree, &catalog, &knowledge.places)
-    {
+    if let Some((kept, reason)) = must_stay(item, rule, tree, &catalog, &knowledge.places) {
         bail!(
             "LitterBox leaves it alone, because {} {reason}",
             tree.path(kept).display()
@@ -362,8 +362,10 @@ fn recognise(item: &Item, tree: &Tree, knowledge: &Knowledge) -> Result<()> {
     Ok(())
 }
 
-/// Something in the folder that does not belong to its owner, however small it is.
+/// Something in the folder that does not belong to its owner, however small it is. Folder 0 is the
+/// item itself.
 fn must_stay(
+    item: &Item,
     rule: &Rule,
     tree: &Tree,
     catalog: &Catalog,
@@ -371,23 +373,42 @@ fn must_stay(
 ) -> Option<(u32, &'static str)> {
     let work = if rule.by_contents() {
         markers::PROJECT
-    } else if rule.repositories {
-        0
     } else {
         markers::GIT
     };
     let mut walk = catalog.walk(tree, places, &familiar(&tree.root));
     (0..tree.dirs.len() as u32).find_map(|dir| {
-        if tree.dirs[dir as usize].markers & work != 0 {
+        let known = if dir == 0 {
+            walk.root()
+        } else {
+            walk.enter(dir)
+        };
+        if known.as_ref().is_some_and(|known| known.relocated) {
+            return Some((dir, "belongs to something that was moved here"));
+        }
+        let known = known.map(|known| &catalog.rules[known.rule]);
+        if dir == 0 {
+            let expected = (!rule.by_contents()).then_some(&rule.id);
+            return (known.map(|known| &known.id) != expected)
+                .then_some((dir, "is something else now"));
+        }
+        // What goes to the Trash can be put back.
+        if item.clear == Some(Clear::Trash) {
+            return None;
+        }
+        let found = tree.dirs[dir as usize].markers & work;
+        if found & !markers::GIT != 0 || found != 0 && !is_placeholder(&tree.path(dir)) {
             return Some((dir, "may hold somebody's work"));
         }
-        let known = if dir == 0 { None } else { walk.enter(dir) };
         known
-            .is_some_and(|known| {
-                known.relocated || catalog.rules[known.rule].safety != Safety::Safe
-            })
+            .is_some_and(|known| known.safety != Safety::Safe)
             .then_some((dir, "has to stay"))
     })
+}
+
+/// uv puts an empty `.git` file in its cache, so that other tools do not look further up.
+fn is_placeholder(folder: &Path) -> bool {
+    fs::symlink_metadata(folder.join(".git")).is_ok_and(|data| data.is_file() && data.len() == 0)
 }
 
 /// Deletes as much as possible and describes what was left.
@@ -465,6 +486,14 @@ mod tests {
     use super::*;
     use crate::{catalog::Kind, report::tests::mac};
 
+    /// The rule for the folder that [`folder`] makes, and what that is in.
+    const CACHE: &str = if cfg!(windows) {
+        "npm.cache.windows"
+    } else {
+        "npm.cache"
+    };
+    const PARENT: &str = if cfg!(windows) { "npm-cache" } else { ".npm" };
+
     fn item(path: &Path, rule: &str, clear: Clear) -> Item {
         Item {
             path: path.to_string_lossy().into_owned(),
@@ -501,7 +530,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let real = temp.path().canonicalize().unwrap();
         let real = PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"));
-        let path = real.join("cache");
+        let path = real.join(PARENT).join("_cacache");
         fs::create_dir_all(path.join("inner")).unwrap();
         fs::write(path.join("inner/file"), vec![1; 100_000]).unwrap();
         (temp, path)
@@ -515,9 +544,21 @@ mod tests {
             });
             Ok(Running(programs.collect()))
         };
-        let mut knowledge = mac();
-        knowledge.places.home = std::env::temp_dir();
-        clear_one(item, &drive(), running, &knowledge)
+        clear_one(item, &drive(), running, &at_home(&item.path))
+    }
+    /// What LitterBox knows when a folder like the one that [`folder`] makes is npm's cache.
+    fn at_home(path: &str) -> Knowledge {
+        let home = Path::new(path).ancestors().nth(2).unwrap();
+        let places = Places {
+            home: home.into(),
+            variables: vec![("%LOCALAPPDATA%", home.into())],
+            windows: cfg!(windows),
+        };
+        Knowledge {
+            catalog: Catalog::load(&places).unwrap(),
+            places,
+            ..mac()
+        }
     }
     fn refusal(item: &Item, running: &[(&str, &str)]) -> String {
         format!("{:#}", attempt(item, running).unwrap_err())
@@ -526,14 +567,16 @@ mod tests {
     #[test]
     fn empties_a_cache_but_keeps_the_folder() {
         let (_temp, path) = folder();
-        let cleared = attempt(&item(&path, "npm.cache", Clear::Contents), &[]).unwrap();
+        let cleared = attempt(&item(&path, CACHE, Clear::Contents), &[]).unwrap();
         assert!(cleared.freed >= 100_000 && cleared.error.is_none());
         assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
     }
 
     #[test]
     fn deletes_build_output_only_while_it_looks_like_it() {
-        let (_temp, path) = folder();
+        let (_temp, cache) = folder();
+        let path = cache.with_file_name("target");
+        fs::rename(&cache, &path).unwrap();
         let mut build = item(&path, "build.cargo", Clear::Delete);
         // The files are new, which only a person can decide to ignore.
         build.recent = true;
@@ -550,9 +593,12 @@ mod tests {
         fs::create_dir_all(path.join("inner/copy/.git")).unwrap();
         assert!(refusal(&build, &[]).contains("somebody's work"));
         fs::remove_dir_all(path.join("inner/copy")).unwrap();
-        write("inner/Cargo.toml");
-        assert!(refusal(&build, &[]).contains("somebody's work"));
-        fs::remove_file(path.join("inner/Cargo.toml")).unwrap();
+        for project in ["cargo.toml", "Demo.vbproj", "pyproject.toml", "go.mod"] {
+            let project = Path::new("inner").join(project);
+            fs::write(path.join(&project), "").unwrap();
+            assert!(refusal(&build, &[]).contains("somebody's work"));
+            fs::remove_file(path.join(&project)).unwrap();
+        }
         build.recent = false;
         assert!(refusal(&build, &[]).contains("changed since the scan"));
         build.recent = true;
@@ -563,41 +609,59 @@ mod tests {
     #[test]
     fn never_clears_another_folder_that_took_its_place() {
         let (_temp, path) = folder();
-        let cache = item(&path, "npm.cache", Clear::Contents);
+        let cache = item(&path, CACHE, Clear::Contents);
         fs::rename(&path, path.with_file_name("moved")).unwrap();
         fs::create_dir(&path).unwrap();
         fs::write(path.join("thesis.txt"), "x").unwrap();
         assert_eq!(refusal(&cache, &[]), CHANGED);
-        let mut elsewhere = item(&path, "npm.cache", Clear::Contents);
+        let mut elsewhere = item(&path, CACHE, Clear::Contents);
         elsewhere.identity = elsewhere.identity.map(|own| format!("other{own}"));
         assert_eq!(refusal(&elsewhere, &[]), CHANGED);
         assert!(path.join("thesis.txt").exists());
     }
 
     #[test]
-    fn only_owners_that_keep_repositories_may_have_them_cleared() {
+    fn keeps_repositories_in_caches() {
         let (_temp, path) = folder();
-        fs::create_dir_all(path.join("inner/work/.git")).unwrap();
-        let reason = refusal(&item(&path, "npm.cache", Clear::Contents), &[]);
-        assert!(reason.contains("somebody's work"), "{reason}");
-        let cleared = attempt(&item(&path, "cargo.git", Clear::Contents), &[]).unwrap();
-        assert!(cleared.error.is_none());
+        let cache = item(&path, CACHE, Clear::Contents);
+        let repository = path.join("inner/.GIT");
+        fs::create_dir(&repository).unwrap();
+        assert!(refusal(&cache, &[]).contains("somebody's work"));
+        fs::remove_dir(&repository).unwrap();
+        // Like the one that uv makes.
+        fs::write(path.join("inner/.git"), "").unwrap();
+        assert!(attempt(&cache, &[]).unwrap().error.is_none());
     }
 
     #[cfg(unix)]
     #[test]
     fn keeps_known_folders_that_were_moved_into_a_cache() {
-        let (temp, path) = folder();
-        let home = temp.path().canonicalize().unwrap();
+        let (_temp, path) = folder();
+        let cache = item(&path, CACHE, Clear::Contents);
+        let home = path.ancestors().nth(2).unwrap();
         fs::create_dir(home.join(".cargo")).unwrap();
-        std::os::unix::fs::symlink(path.join("inner"), home.join(".cargo/registry")).unwrap();
-        let mut knowledge = mac();
-        knowledge.places.home = home;
-        let cache = item(&path, "npm.cache", Clear::Contents);
-        let nothing = || Ok(Running(Vec::new()));
-        let refused = clear_one(&cache, &drive(), nothing, &knowledge).unwrap_err();
-        assert!(refused.to_string().contains("has to stay"), "{refused}");
-        assert!(path.join("inner/file").exists());
+        for (link, target) in [
+            (".cargo/registry", path.join("inner")),
+            (".codex", path.clone()),
+        ] {
+            let link = home.join(link);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            let reason = refusal(&cache, &[]);
+            assert!(reason.contains("was moved here"), "{reason}");
+            fs::remove_file(link).unwrap();
+        }
+        assert!(attempt(&cache, &[]).is_ok());
+    }
+
+    #[test]
+    fn a_choice_does_not_cover_later_use() {
+        let (_temp, path) = folder();
+        let old = item(&path, CACHE, Clear::Contents);
+        let used = Item {
+            recent: true,
+            ..old.clone()
+        };
+        assert!(Choice::from(&old) != Choice::from(&used));
     }
 
     #[cfg(unix)]
@@ -609,7 +673,7 @@ mod tests {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let item = item(&path, "npm.cache", Clear::Contents);
+        let item = item(&path, CACHE, Clear::Contents);
         let own = Running::now().unwrap().blocking(&item);
         let its = Running::seen_by(Pid::from_u32(reader.id())).unwrap();
         reader.kill().unwrap();
@@ -620,16 +684,16 @@ mod tests {
     #[test]
     fn refuses_what_is_in_use_or_protected() {
         let (_temp, path) = folder();
-        let mut blocked = item(&path, "npm.cache", Clear::Contents);
+        let mut blocked = item(&path, CACHE, Clear::Contents);
         blocked.running = vec!["Xcode".into()];
         assert_eq!(refusal(&blocked, &[("xcode", "/x")]), "Close Xcode first");
-        let used = item(&path, "npm.cache", Clear::Contents);
+        let used = item(&path, CACHE, Clear::Contents);
         let tool = path.join("Tool");
         for place in [&path, &tool] {
             let running = [("tool", place.to_str().unwrap())];
             assert!(refusal(&used, &running).contains("tool is using this folder"));
         }
-        let mut kept = item(&path, "npm.cache", Clear::Contents);
+        let mut kept = item(&path, CACHE, Clear::Contents);
         kept.safety = Safety::Keep;
         assert_eq!(refusal(&kept, &[]), "This is not safe to clear");
         assert!(path.join("inner/file").exists());
@@ -637,7 +701,7 @@ mod tests {
 
     #[test]
     fn agents_need_permission_and_only_get_what_is_suggested() {
-        let suggested = item(Path::new("/x"), "npm.cache", Clear::Contents);
+        let suggested = item(Path::new("/x"), CACHE, Clear::Contents);
         let mut uncertain = suggested.clone();
         uncertain.suggested = false;
         let mut settings = Settings::default();
@@ -654,7 +718,7 @@ mod tests {
         let link = temp.path().canonicalize().unwrap().join("link");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         for target in [link.clone(), link.join("inner")] {
-            assert!(attempt(&item(&target, "npm.cache", Clear::Contents), &[]).is_err());
+            assert!(attempt(&item(&target, CACHE, Clear::Contents), &[]).is_err());
         }
         assert!(path.join("inner/file").exists());
     }
@@ -669,7 +733,7 @@ mod tests {
             fs::set_permissions(path.join("inner"), permissions).unwrap();
         };
         lock(0o000);
-        let reason = refusal(&item(&path, "npm.cache", Clear::Contents), &[]);
+        let reason = refusal(&item(&path, CACHE, Clear::Contents), &[]);
         lock(0o700);
         assert!(reason.contains("cannot be read"), "{reason}");
         assert!(path.join("inner/file").exists());
@@ -682,11 +746,11 @@ mod tests {
         let script = r#"[ "$TARGET" = "$0" ] && rm -r "$0/inner""#;
         let command = ["TARGET={path}", "sh", "-c", script, "{path}"];
         let command = Clear::Command(command.map(String::from).to_vec());
-        let cleared = attempt(&item(&path, "npm.cache", command), &[]).unwrap();
+        let cleared = attempt(&item(&path, CACHE, command), &[]).unwrap();
         assert!(cleared.error.is_none(), "{:?}", cleared.error);
         assert!(cleared.freed >= 100_000 && !path.join("inner").exists());
         let failing = Clear::Command(vec!["false".into()]);
-        let failed = attempt(&item(&path, "npm.cache", failing), &[]).unwrap();
+        let failed = attempt(&item(&path, CACHE, failing), &[]).unwrap();
         assert!(failed.error.unwrap().contains("false failed"));
     }
 

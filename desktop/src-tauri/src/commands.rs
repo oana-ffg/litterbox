@@ -385,7 +385,7 @@ fn link_command(cli: &Path, file: &Path) -> Result<()> {
                 .ok()
                 .and_then(|text| text.strip_prefix(start)?.strip_suffix(end));
             Ok(installed
-                .is_some_and(|cli| cli.ends_with("litterbox.exe") && !cli.contains(['\n', '"'])))
+                .is_some_and(|cli| cli.ends_with(r"\litterbox.exe") && !cli.contains(['\n', '"'])))
         })?;
     }
     for (script, contents) in scripts {

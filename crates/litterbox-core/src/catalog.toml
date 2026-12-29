@@ -21,8 +21,6 @@
 #          [command] Run the owner's own cleanup command. `{path}` pins it to this folder, and
 #                    NAME=value in front of the program sets a variable.
 # quiet_days  Suggest it only when nothing inside changed for this many days.
-# repositories  True when the owner keeps its own copies of Git repositories in it. Anywhere else, a
-#          repository could be somebody's work, so a folder with one is not cleared.
 # running  Processes that must be closed first.
 # effect   What happens after clearing it.
 # tip      How to deal with it when LitterBox does not clear it.
@@ -267,7 +265,6 @@ title = "Package cache"
 kind = "cache"
 safety = "safe"
 clear = ["uv", "cache", "clean", "--cache-dir", "{path}"]
-repositories = true
 running = ["uv"]
 what = "Python packages uv downloaded. Projects often share these files, so clearing it can free less than its size."
 effect = "uv downloads packages again the next time a project needs them."
@@ -280,7 +277,6 @@ title = "Package cache"
 kind = "cache"
 safety = "safe"
 clear = ["uv", "cache", "clean", "--cache-dir", "{path}"]
-repositories = true
 running = ["uv"]
 what = "Python packages uv downloaded."
 effect = "uv downloads packages again the next time a project needs them."
@@ -368,7 +364,6 @@ title = "Downloaded installers"
 kind = "cache"
 safety = "safe"
 clear = "contents"
-repositories = true
 what = "Installers Homebrew keeps after installing or updating."
 effect = "Nothing changes for installed tools."
 
@@ -411,12 +406,11 @@ path = "~/Library/Caches/org.swift.swiftpm"
 owner = "Xcode"
 title = "Swift package cache"
 kind = "cache"
-safety = "safe"
-clear = "contents"
-repositories = true
+safety = "check"
+clear = "trash"
 running = ["Xcode", "xcodebuild", "swift-build"]
 what = "Swift packages that Xcode and Swift downloaded."
-effect = "They are downloaded again on the next build."
+effect = "They are downloaded again on the next build. It holds checkouts of packages, so changes you made in one of those go too."
 
 [[rule]]
 id = "playwright.mac"
@@ -470,7 +464,6 @@ title = "Downloaded crates"
 kind = "cache"
 safety = "safe"
 clear = "contents"
-repositories = true
 running = ["cargo", "rustc"]
 what = "Source code of every Rust dependency you have built."
 effect = "Cargo downloads the crates again on the next build."
@@ -481,12 +474,11 @@ path = "~/.cargo/git"
 owner = "Rust"
 title = "Downloaded crates (Git)"
 kind = "cache"
-safety = "safe"
-clear = "contents"
-repositories = true
+safety = "check"
+clear = "trash"
 running = ["cargo", "rustc"]
 what = "Rust dependencies that come straight from Git."
-effect = "Cargo downloads them again on the next build."
+effect = "Cargo downloads them again on the next build. It holds checkouts of packages, so changes you made in one of those go too."
 
 [[rule]]
 id = "rustup"
@@ -631,12 +623,11 @@ path = "~/Library/Developer/Xcode/DerivedData"
 owner = "Xcode"
 title = "Build output (DerivedData)"
 kind = "build"
-safety = "safe"
-clear = "contents"
-repositories = true
+safety = "check"
+clear = "trash"
 running = ["Xcode", "xcodebuild"]
 what = "Compiled apps, indexes and logs for every project built with Xcode."
-effect = "The next build of each project starts from scratch."
+effect = "The next build of each project starts from scratch. It holds checkouts of packages, so changes you made in one of those go too."
 
 [[rule]]
 id = "xcode.symbols"

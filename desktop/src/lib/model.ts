@@ -73,6 +73,9 @@ export function groupWins(wins: Win[]): Group[] {
   return [...groups.values()].sort((a, b) => sum(b.items) - sum(a.items));
 }
 
+/** What a tick stands for. It ends when the folder becomes something else or is used again. */
+export const tickOf = ({ identity, rule, recent }: Win) => `${rule} ${recent} ${identity}`;
+
 const inside = (path: string, folder: string) =>
   path.startsWith(folder) && /^[\\/]/.test(path.slice(folder.length));
 
@@ -110,8 +113,8 @@ export function plans(items: Win[], trash: (Trashed & { mount: string })[]): Pla
     drives.set(mount, plan);
     return plan;
   };
-  for (const { mount, path, rule, identity } of outermost(items))
-    drive(mount).items.push({ path, rule, identity });
+  for (const { mount, path, rule, identity, recent } of outermost(items))
+    drive(mount).items.push({ path, rule, identity, recent });
   for (const { mount, path, identity } of trash) drive(mount).trash.push({ path, identity });
   return [...drives.values()];
 }
@@ -129,19 +132,24 @@ const AGES = [
   { label: "Last 30 days", days: 30 },
   { label: "Older than 30 days", days: Infinity },
 ];
+const UNDATED = "No date";
 
 /** Groups the Trash by when things were thrown away, newest first. */
 export function groupTrash(drive: DriveTrash, now = new Date()): TrashGroup[] {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000;
-  const groups = AGES.map(({ label }) => ({
+  const groups = [...AGES.map((age) => age.label), UNDATED].map((label) => ({
     key: `${drive.mount} ${label}`,
     mount: drive.mount,
     label,
     items: [] as Trashed[],
   }));
   for (const item of drive.items) {
-    const days = Math.ceil((today - item.trashed_at) / 86_400);
-    groups[AGES.findIndex((age) => days <= age.days)].items.push(item);
+    const { trashed_at } = item;
+    const group =
+      trashed_at === null
+        ? AGES.length
+        : AGES.findIndex((age) => Math.ceil((today - trashed_at) / 86_400) <= age.days);
+    groups[group].items.push(item);
   }
   return groups.filter((group) => group.items.length > 0);
 }

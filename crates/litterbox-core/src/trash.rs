@@ -19,13 +19,14 @@ use std::{
 pub struct Trashed {
     /// Where the item is now.
     pub path: String,
-    /// Tells it apart from something with the same name that was thrown away later.
+    /// Changes when it is thrown away again, or when something else takes its name.
     pub identity: String,
     pub name: String,
     /// Where it was, when the system remembers.
     pub original: Option<String>,
     pub size: u64,
-    pub trashed_at: i64,
+    /// Not every drive remembers it.
+    pub trashed_at: Option<i64>,
 }
 
 /// A thing in the Trash that somebody looked at and chose to delete.
@@ -39,6 +40,17 @@ pub struct Choice {
 pub fn put(path: &Path, size: u64) -> Result<()> {
     platform::put(path, size)
         .with_context(|| format!("Cannot move {} to the Trash", path.display()))
+}
+
+/// Two names in the Trash can be the same file, and the same file can be put back and thrown away
+/// again. Neither is what somebody chose before. `discarded` is a time in whatever form the system
+/// keeps it.
+fn identify(volume: &Volume, path: &Path, discarded: &str) -> Result<String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    Ok(format!(
+        "{}:{discarded}:{name}",
+        identity::of(volume, path)?
+    ))
 }
 
 /// The folder with your own Trash on a drive, or `None` when nothing was thrown away there yet.
@@ -105,8 +117,8 @@ fn purge_one(volume: &Volume, path: &Path, chosen: &str) -> Result<(u64, Option<
         Err(error) => return Err(error.into()),
     };
     ensure!(
-        identity::of(volume, path)? == chosen,
-        "Something else with this name was thrown away since. Look at the Trash again"
+        identify(volume, path, &platform::discarded(path)?.1)? == chosen,
+        "The Trash changed since you looked at it. Look at it again"
     );
     if !kind.is_dir() {
         let freeable = if scan::place_of(path)?.links > 1 {
@@ -195,10 +207,10 @@ mod platform {
                 Some(size) => *size,
                 None => file_size(&path)?,
             };
+            let (trashed_at, stamp) = discarded(&path)?;
             items.push(Trashed {
-                trashed_at: attribute(&path, libc::ATTR_CMN_ADDEDTIME, 0)
-                    .map(|added: libc::timespec| added.tv_sec)?,
-                identity: identity::name(volume, scan::place_of(&path)?.file),
+                trashed_at,
+                identity: identify(volume, &path, &stamp)?,
                 path: path.to_string_lossy().into_owned(),
                 name,
                 original: None,
@@ -206,6 +218,27 @@ mod platform {
             });
         }
         Ok(items)
+    }
+
+    /// When it was thrown away, if the drive remembers, and a stamp that changes when it is thrown
+    /// away again.
+    pub fn discarded(path: &Path) -> Result<(Option<i64>, String)> {
+        let added = match attribute::<libc::timespec>(path, libc::ATTR_CMN_ADDEDTIME, 0) {
+            Ok(added) => Some(added).filter(|added| added.tv_sec > 0),
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => None,
+            Err(error) => return Err(error.into()),
+        };
+        Ok(match added {
+            Some(added) => (
+                Some(added.tv_sec),
+                format!("{}.{:09}", added.tv_sec, added.tv_nsec),
+            ),
+            None => {
+                // Moving something changes this too.
+                let data = fs::symlink_metadata(path)?;
+                (None, format!("{}.{:09}", data.ctime(), data.ctime_nsec()))
+            }
+        })
     }
 
     /// Asks for one attribute, whose layout is that of `T`.
@@ -337,8 +370,8 @@ mod platform {
         Ok(path.with_file_name(format!("$I{name}")))
     }
 
-    /// Size, time and original path, or `None` for an item that lost its details.
-    fn details(path: &Path) -> Result<Option<(u64, i64, String)>> {
+    /// `None` for an item that lost its details.
+    fn details(path: &Path) -> Result<Option<Details>> {
         let file = details_file(path)?;
         match fs::symlink_metadata(&file) {
             Ok(data) => ensure!(data.is_file(), "{} is not a file", file.display()),
@@ -347,6 +380,16 @@ mod platform {
         }
         // A damaged record is as good as none: the item is still listed, under its raw name.
         Ok(super::parse_details(&fs::read(&file)?))
+    }
+
+    /// When it was thrown away, and a stamp that changes when it is thrown away again.
+    pub fn discarded(path: &Path) -> Result<(Option<i64>, String)> {
+        Ok(stamp(details(path)?.as_ref()))
+    }
+    fn stamp(details: Option<&Details>) -> (Option<i64>, String) {
+        details.map_or((None, String::new()), |details| {
+            (Some(details.seconds()), details.time.to_string())
+        })
     }
 
     pub fn list(volume: &Volume, folder: &Path) -> Result<Vec<Trashed>> {
@@ -359,21 +402,17 @@ mod platform {
             }
             let path = entry.path();
             // Explorer does not show things without details, but they still use space.
-            let (size, trashed_at, original) = match details(&path)? {
-                Some((size, at, original)) => (size, at, Some(original)),
-                None => {
-                    let size = if entry.file_type()?.is_dir() {
-                        inspect(&path).map_or(0, |tree| tree.dirs[0].size)
-                    } else {
-                        file_size(&path)?
-                    };
-                    let modified = entry.metadata()?.modified()?;
-                    let modified = modified.duration_since(std::time::UNIX_EPOCH)?;
-                    (size, modified.as_secs() as i64, None)
+            let details = details(&path)?;
+            let (trashed_at, stamp) = stamp(details.as_ref());
+            let (size, original) = match details {
+                Some(details) => (details.size, Some(details.original)),
+                None if entry.file_type()?.is_dir() => {
+                    (inspect(&path).map_or(0, |tree| tree.dirs[0].size), None)
                 }
+                None => (file_size(&path)?, None),
             };
             items.push(Trashed {
-                identity: identity::name(volume, scan::place_of(&path)?.file),
+                identity: identify(volume, &path, &stamp)?,
                 path: path.to_string_lossy().into_owned(),
                 name: original
                     .as_ref()
@@ -409,11 +448,40 @@ mod platform {
     }
 }
 
-/// Size, time and original path from a Recycle Bin `$I` file, or `None` when it is damaged.
+/// What a Recycle Bin `$I` file says about its item.
 #[cfg(any(windows, test))]
-fn parse_details(bytes: &[u8]) -> Option<(u64, i64, String)> {
+#[derive(Debug, PartialEq)]
+struct Details {
+    original: String,
+    size: u64,
+    /// In units of 100 nanoseconds since 1601.
+    time: i64,
+}
+
+#[cfg(any(windows, test))]
+impl Details {
+    const SECOND: i64 = 10_000_000;
+    /// Seconds from 1601 to 1970.
+    const EPOCH: i64 = 11_644_473_600;
+
+    fn new(original: &str, size: u64, at: i64) -> Self {
+        Self {
+            original: original.into(),
+            size,
+            time: (at + Self::EPOCH) * Self::SECOND,
+        }
+    }
+    fn seconds(&self) -> i64 {
+        self.time / Self::SECOND - Self::EPOCH
+    }
+}
+
+/// Reads a `$I` file, or returns `None` when it is damaged.
+#[cfg(any(windows, test))]
+fn parse_details(bytes: &[u8]) -> Option<Details> {
     let number = |at: usize| Some(i64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?));
-    let name = match number(0)? {
+    let version = number(0)?;
+    let name = match version {
         // Before Windows 10, the path had a fixed size.
         1 => bytes.get(24..).filter(|name| name.len() == 520)?,
         2 => {
@@ -429,22 +497,26 @@ fn parse_details(bytes: &[u8]) -> Option<(u64, i64, String)> {
         .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     let end = units.iter().position(|unit| *unit == 0)?;
-    let seconds = number(16)? / 10_000_000 - 11_644_473_600;
-    Some((
-        u64::try_from(number(8)?).ok()?,
-        seconds,
-        String::from_utf16(&units[..end]).ok()?,
-    ))
+    if version == 2 && end + 1 != units.len() {
+        return None;
+    }
+    let details = Details {
+        original: String::from_utf16(&units[..end]).ok()?,
+        size: number(8)?.try_into().ok()?,
+        time: number(16)?,
+    };
+    let complete = details.original.starts_with(r"\\") || details.original.get(1..3) == Some(":\\");
+    (complete && details.seconds() > 0).then_some(details)
 }
 
 /// What [`parse_details`] reads, in the layout of Windows 10 and later.
 #[cfg(any(windows, test))]
-fn encode_details(original: &str, size: u64, at: i64) -> Vec<u8> {
-    let path: Vec<u16> = original.encode_utf16().chain([0]).collect();
+fn encode_details(details: &Details) -> Vec<u8> {
+    let path: Vec<u16> = details.original.encode_utf16().chain([0]).collect();
     let mut bytes = Vec::new();
     bytes.extend(2i64.to_le_bytes());
-    bytes.extend(size.to_le_bytes());
-    bytes.extend(((at + 11_644_473_600) * 10_000_000).to_le_bytes());
+    bytes.extend(details.size.to_le_bytes());
+    bytes.extend(details.time.to_le_bytes());
     bytes.extend((path.len() as u32).to_le_bytes());
     bytes.extend(path.iter().flat_map(|unit| unit.to_le_bytes()));
     bytes
@@ -512,16 +584,36 @@ mod tests {
                 .unwrap()
                 .contains("not in the Trash")
         );
-        assert!(
-            outcomes[1]
-                .error
-                .as_ref()
-                .unwrap()
-                .contains("Something else")
-        );
+        assert!(outcomes[1].error.as_ref().unwrap().contains("changed"));
         assert!(outcomes[2].error.is_none() && outcomes[2].freed >= 100_000);
         assert!(mount.join("outside").exists() && trash.join("other").exists());
         assert!(!trash.join("folder").exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_choice_ends_when_the_file_is_put_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let mount = temp.path().canonicalize().unwrap();
+        let volume = drive(&mount);
+        let trash = platform::folder(&volume).unwrap();
+        fs::create_dir_all(&trash).unwrap();
+        let (file, other) = (trash.join("file"), trash.join("other"));
+        fs::write(&file, "x").unwrap();
+        fs::hard_link(&file, &other).unwrap();
+        let choices: Vec<Choice> = list(&volume)
+            .unwrap()
+            .into_iter()
+            .map(|Trashed { path, identity, .. }| Choice { path, identity })
+            .collect();
+        assert_ne!(choices[0].identity, choices[1].identity);
+        fs::rename(&file, mount.join("file")).unwrap();
+        fs::rename(mount.join("file"), &file).unwrap();
+        for outcome in purge(&volume, &choices) {
+            let again = Path::new(&outcome.path) == file;
+            assert_eq!(outcome.error.is_some(), again, "{outcome:?}");
+        }
+        assert!(file.exists() && !other.exists());
     }
 
     #[cfg(target_os = "macos")]
@@ -539,19 +631,31 @@ mod tests {
 
     #[test]
     fn reads_recycle_bin_details() {
-        let bytes = encode_details("C:\\Tmp\\ø.zip", 4096, 1_800_000_000);
+        let details = Details::new("C:\\Tmp\\ø.zip", 4096, 1_800_000_000);
+        assert_eq!(details.seconds(), 1_800_000_000);
+        let bytes = encode_details(&details);
         // Version, size, time, length of the path, path.
         assert_eq!(
             bytes[..16],
             [2, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0]
         );
         assert_eq!(bytes[24..32], [13, 0, 0, 0, b'C', 0, b':', 0]);
-        assert_eq!(
-            parse_details(&bytes),
-            Some((4096, 1_800_000_000, "C:\\Tmp\\ø.zip".into()))
-        );
-        for damaged in [&bytes[..20], &bytes[..bytes.len() - 2]] {
-            assert_eq!(parse_details(damaged), None);
+        assert_eq!(parse_details(&bytes), Some(details));
+        let changed = |at: usize, with: &[u8]| {
+            let mut bytes = bytes.clone();
+            bytes[at..at + with.len()].copy_from_slice(with);
+            bytes
+        };
+        for damaged in [
+            bytes[..20].to_vec(),
+            bytes[..bytes.len() - 2].to_vec(),
+            changed(8, &[255; 8]),
+            changed(16, &[0; 8]),
+            // The path ends early, or is not one.
+            changed(36, &[0, 0]),
+            changed(30, b"x"),
+        ] {
+            assert_eq!(parse_details(&damaged), None);
         }
     }
 }

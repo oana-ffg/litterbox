@@ -267,7 +267,7 @@ pub fn trash(drives: &[Trash]) {
                 "{:>9}  {}  ({})",
                 human(item.size),
                 item.name,
-                age(item.trashed_at)
+                item.trashed_at.map_or("no date".into(), age)
             );
         }
     }

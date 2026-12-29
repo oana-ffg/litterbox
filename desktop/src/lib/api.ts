@@ -150,12 +150,13 @@ export interface Trashed {
   name: string;
   original: string | null;
   size: number;
-  trashed_at: number;
+  /** Not every drive remembers it. */
+  trashed_at: number | null;
 }
 /** What to clear on one drive, exactly as it was shown. */
 export interface Plan {
   mount: string;
-  items: { path: string; rule: string; identity: string }[];
+  items: { path: string; rule: string; identity: string; recent: boolean }[];
   trash: { path: string; identity: string }[];
 }
 export interface DriveTrash {

@@ -4,7 +4,7 @@ use super::{Clones, Contents, Entry, FileEntry, Place, Shared};
 use std::{
     ffi::CString,
     io,
-    os::{fd::FromRawFd, unix::fs::MetadataExt},
+    os::{fd::FromRawFd, macos::fs::MetadataExt as _, unix::fs::MetadataExt},
     path::Path,
 };
 
@@ -261,6 +261,7 @@ pub(super) fn place_of(path: &Path) -> io::Result<Place> {
         device: data.dev(),
         file: data.ino(),
         links: data.nlink(),
+        elsewhere: data.is_dir() && data.st_flags() & SF_DATALESS != 0,
     })
 }
 

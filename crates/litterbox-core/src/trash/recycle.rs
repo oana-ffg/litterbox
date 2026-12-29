@@ -3,8 +3,8 @@
 //! Windows' own function for this deletes what it cannot recycle, such as things that are too
 //! large, and only says so afterwards. Here an item is renamed into the Recycle Bin's folder with
 //! the same record next to it that Windows writes, and a rename never deletes anything.
-use super::{encode_details, platform};
-use crate::volumes;
+use super::{Details, encode_details, platform};
+use crate::{cleanup::ensure_plain, volumes};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
@@ -97,6 +97,8 @@ pub fn put(path: &Path, size: u64) -> Result<()> {
         bin.is_dir(),
         "This drive has no Recycle Bin yet. Delete any file on it in Explorer first"
     );
+    ensure_plain(&bin).context("The Recycle Bin is a link to another folder")?;
+    let record_of_it = encode_details(&Details::new(original, size, crate::now()));
     let extension = path
         .extension()
         .map(|extension| format!(".{}", extension.to_string_lossy()))
@@ -113,7 +115,7 @@ pub fn put(path: &Path, size: u64) -> Result<()> {
             file => file.context("Cannot write to the Recycle Bin")?,
         };
         let moved = file
-            .write_all(&encode_details(original, size, crate::now()))
+            .write_all(&record_of_it)
             .and_then(|()| fs::rename(path, &item));
         if let Err(error) = moved {
             drop(file);

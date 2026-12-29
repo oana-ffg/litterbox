@@ -63,6 +63,8 @@ pub(crate) struct Place {
     /// The file system's number for a file or folder.
     pub file: u64,
     pub links: u64,
+    /// A folder whose contents are only in the cloud.
+    pub elsewhere: bool,
 }
 /// Does not follow links.
 pub(crate) fn place_of(path: &Path) -> io::Result<Place> {
@@ -131,25 +133,57 @@ pub mod markers {
     pub const NODE_INSTALLED: u16 = 1 << 8;
     /// Written by .NET into its own `obj` folder.
     pub const DOTNET_ASSETS: u16 = 1 << 9;
+    /// Files that other kinds of projects start with.
+    pub const OTHER_PROJECT: u16 = 1 << 10;
     /// Someone's work, never just build output.
-    pub const PROJECT: u16 = GIT | CARGO | NODE | DOTNET | SWIFT;
+    pub const PROJECT: u16 = GIT | CARGO | NODE | DOTNET | SWIFT | OTHER_PROJECT;
+
+    const PROJECT_FILES: [&str; 14] = [
+        "pyproject.toml",
+        "setup.py",
+        "CMakeLists.txt",
+        "go.mod",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "composer.json",
+        "Gemfile",
+        "pubspec.yaml",
+        "mix.exs",
+        "deno.json",
+        "meson.build",
+        "stack.yaml",
+    ];
+    const PROJECT_ENDINGS: [&str; 5] = ["vbproj", "vcxproj", "sln", "slnx", "xcodeproj"];
 
     pub(super) fn of(name: &str, directory: bool) -> u16 {
+        // Tools find projects whatever their case, because most drives ignore it.
+        let is = |other: &str| name.eq_ignore_ascii_case(other);
+        let ending = name.rsplit_once('.').map_or("", |(_, ending)| ending);
+        let ends = |endings: &[&str]| endings.iter().any(|end| ending.eq_ignore_ascii_case(end));
+        // A folder in a repository, a file in a worktree or submodule.
+        if is(".git") {
+            return GIT;
+        }
+        if ends(&PROJECT_ENDINGS) {
+            return OTHER_PROJECT;
+        }
+        if directory {
+            return 0;
+        }
         match name {
-            // A folder in a repository, a file in a worktree or submodule.
-            ".git" => GIT,
-            _ if directory => 0,
-            "Cargo.toml" => CARGO,
-            "package.json" => NODE,
             "pyvenv.cfg" => VENV,
             "CACHEDIR.TAG" => CACHE_TAG,
             ".rustc_info.json" => RUSTC,
-            "Package.swift" => SWIFT,
             ".package-lock.json" | ".modules.yaml" | ".yarn-integrity" | ".yarn-state.yml" => {
                 NODE_INSTALLED
             }
             "project.assets.json" => DOTNET_ASSETS,
-            _ if name.ends_with(".csproj") || name.ends_with(".fsproj") => DOTNET,
+            _ if is("Cargo.toml") => CARGO,
+            _ if is("package.json") => NODE,
+            _ if is("Package.swift") => SWIFT,
+            _ if ends(&["csproj", "fsproj"]) => DOTNET,
+            _ if PROJECT_FILES.iter().any(|file| is(file)) => OTHER_PROJECT,
             _ => 0,
         }
     }
@@ -256,16 +290,13 @@ pub fn scan(options: &Options, progress: &Progress) -> Result<Tree> {
             })
             .collect(),
     };
+    let contents = if place.elsewhere {
+        Contents::Elsewhere
+    } else {
+        Contents::Here
+    };
     let root = options.root.to_path_buf();
-    pool.scope(|scope| {
-        walk.visit(
-            scope,
-            0,
-            NONE,
-            ("".into(), Contents::Here, place.file),
-            root,
-        )
-    });
+    pool.scope(|scope| walk.visit(scope, 0, NONE, ("".into(), contents, place.file), root));
     anyhow::ensure!(
         !progress.cancelled.load(Ordering::Relaxed),
         "Scan cancelled"
