@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -16,10 +16,11 @@ pub const COMMAND: &str = "litterbox.exe";
 /// Quitting takes a moment.
 const QUIT: Duration = Duration::from_secs(60);
 const INSTALL: Duration = Duration::from_secs(180);
-/// A program that cannot run on this computer stops within moments.
-const STARTUP: Duration = Duration::from_secs(5);
+/// Slow computers check a new program for a while before it may start.
+const STARTUP: Duration = Duration::from_secs(60);
 
-/// The newest installation that was started. It stays until that version runs.
+/// The newest installation that was started. That version clears it once it runs, and until then the
+/// old one is kept. Released versions rely on this, so it cannot change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
     pub version: String,
@@ -79,13 +80,12 @@ pub fn finish(store: &Store, folder: &Path, setup: &Path, window: bool) -> Resul
         replace(
             folder,
             || run_setup(setup),
-            // The new app has to run before the old one goes.
-            || start(&app, window),
+            || confirm(store, &mut start(&app, window)?),
         )
     });
     if let Err(error) = &result {
         let recorded = Attempt::fail(store, error);
-        start(&app, window)?;
+        restart(&app, window)?;
         recorded?;
     }
     result
@@ -100,27 +100,54 @@ fn wait_for_quit(app: &Path) -> Result<()> {
     Ok(())
 }
 
-fn start(app: &Path, window: bool) -> Result<()> {
+fn start(app: &Path, window: bool) -> Result<Child> {
     let mut command = Command::new(app);
     if !window {
         command.arg("--background");
     }
-    let mut child = command
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .context("Cannot start LitterBox")?;
+        .context("Cannot start LitterBox")
+}
+
+/// Waits until the new version runs, and stops it if it does not get there.
+pub fn confirm(store: &Store, new: &mut Child) -> Result<()> {
     let started = Instant::now();
-    while started.elapsed() < STARTUP {
-        // It ends well when LitterBox already runs, and shows that one instead.
-        if let Some(status) = child.try_wait()? {
-            ensure!(status.success(), "LitterBox stopped right away ({status})");
+    let result = loop {
+        if Attempt::load(store)?.is_none() {
             return Ok(());
         }
+        // One that ends well handed over to another launch, which then has to get there.
+        if let Some(status) = new.try_wait()?.filter(|status| !status.success()) {
+            break Err(anyhow::anyhow!("The new version stopped ({status})"));
+        }
+        if started.elapsed() > STARTUP {
+            break Err(anyhow::anyhow!("The new version did not start"));
+        }
         sleep(Duration::from_millis(200));
+    };
+    if new.try_wait()?.is_none() {
+        new.kill().context("Cannot stop the new version")?;
+        new.wait()?;
     }
-    Ok(())
+    result
+}
+
+/// Starts the version that ran before, which does not have to confirm anything.
+fn restart(app: &Path, window: bool) -> Result<()> {
+    let mut old = start(app, window)?;
+    sleep(Duration::from_secs(5));
+    match old.try_wait()? {
+        Some(status) if !status.success() => {
+            // The window may be what fails, and warnings about a full drive do not need it.
+            ensure!(window, "LitterBox stopped ({status})");
+            restart(app, false)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// A failed installation can leave one new and one old program, so the old ones are put back.
@@ -231,6 +258,37 @@ mod tests {
         assert_eq!(attempt.error.unwrap(), "Cannot install: No space");
         Attempt::clear(&store).unwrap();
         assert_eq!(Attempt::load(&store).unwrap(), None);
+    }
+
+    #[test]
+    fn a_new_version_has_to_say_that_it_runs() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store {
+            folder: folder.path().into(),
+        };
+        let launch = |code: &str| {
+            let (shell, flag) = if cfg!(windows) {
+                ("cmd", "/C")
+            } else {
+                ("sh", "-c")
+            };
+            Command::new(shell).args([flag, code]).spawn().unwrap()
+        };
+        Attempt::start(&store, "1.2.3").unwrap();
+        let error = confirm(&store, &mut launch("exit 3")).unwrap_err();
+        assert!(error.to_string().contains("stopped"), "{error}");
+        // The attempt is still there, so what went wrong can be kept.
+        Attempt::fail(&store, &error).unwrap();
+        assert!(Attempt::load(&store).unwrap().unwrap().error.is_some());
+
+        // Another launch was faster, and that one gets there.
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                sleep(Duration::from_millis(500));
+                Attempt::clear(&store).unwrap();
+            });
+            confirm(&store, &mut launch("exit 0")).unwrap();
+        });
     }
 
     #[cfg(windows)]

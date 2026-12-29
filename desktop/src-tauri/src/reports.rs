@@ -7,7 +7,11 @@ use reqwest::{StatusCode, blocking::Client};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{fmt::Write, time::Duration};
+use std::{
+    fmt::Write,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 use tauri::{AppHandle, Manager};
 
 const SERVICE: &str = "https://issue-intake.firefungames.workers.dev/v1";
@@ -105,7 +109,20 @@ struct Refusal {
     retry_after_seconds: Option<u64>,
 }
 
+static SENDING: AtomicBool = AtomicBool::new(false);
+
+pub fn sending() -> bool {
+    SENDING.load(Ordering::Relaxed)
+}
+
 pub fn send(app: &AppHandle, report: &Report) -> Result<()> {
+    SENDING.store(true, Ordering::Relaxed);
+    let result = deliver(app, report);
+    SENDING.store(false, Ordering::Relaxed);
+    result
+}
+
+fn deliver(app: &AppHandle, report: &Report) -> Result<()> {
     let client = Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())

@@ -45,7 +45,6 @@ fn main() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory)?;
             tray::create(app)?;
             monitor::start(app, woken);
-            updates::start(app);
             if !std::env::args().any(|argument| argument == BACKGROUND) && !started_by_login() {
                 windows::open_main(app)?;
             }
@@ -83,10 +82,18 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("LitterBox could not start")
         .run(|app, event| match event {
+            // Everything started, so an update may say that it worked.
+            RunEvent::Ready => updates::start(app),
             // Closing the window keeps the app in the tray. Quit passes an exit code.
             RunEvent::ExitRequested {
                 code: None, api, ..
             } => api.prevent_exit(),
+            // The form would be gone before it is known whether the report arrived.
+            RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::CloseRequested { api, .. },
+                ..
+            } if label == windows::MAIN && reports::sending() => api.prevent_close(),
             RunEvent::WindowEvent {
                 label,
                 event: WindowEvent::Destroyed,

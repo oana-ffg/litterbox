@@ -5,9 +5,15 @@ use crate::{
     windows,
 };
 use anyhow::{Context, Result, bail};
-use litterbox_core::{DAY, now, settings::Settings, update::Attempt};
+use litterbox_core::{
+    DAY, now,
+    settings::Settings,
+    update::{self, Attempt},
+};
 use semver::Version;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+#[cfg(target_os = "macos")]
+use std::path::{Path, PathBuf};
 use std::{sync::Mutex, time::Duration};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -18,7 +24,10 @@ const TIMEOUT: Duration = Duration::from_secs(300);
 /// Computers are often offline, so a failed check is tried again without bothering anyone.
 const RETRY: i64 = 3600;
 const WORRY: i64 = 3 * DAY;
-const CHECKED: &str = "update-check.json";
+/// Since when checks fail. Kept in a file, because many computers are turned off every day.
+const FAILING: &str = "update-failing.json";
+/// What an installation needs, and the old version until the new one runs.
+const FOLDER: &str = "update";
 
 #[derive(Default)]
 pub struct Updates {
@@ -26,12 +35,10 @@ pub struct Updates {
     checked: Mutex<Option<Checked>>,
 }
 
-/// Kept in a file, because many computers are turned off every day.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize)]
 pub struct Checked {
     at: i64,
     error: Option<String>,
-    failing_since: Option<i64>,
 }
 #[derive(Serialize)]
 pub struct Status {
@@ -54,9 +61,6 @@ pub fn status(app: &AppHandle) -> Status {
 
 pub fn start(app: &AppHandle) {
     state::settle(app, Area::Update, finished(app));
-    let state = app.state::<App>();
-    let checked = state::settle(app, Area::UpdateCheck, state.store.read(CHECKED));
-    *lock(&state.updates.checked) = checked.flatten();
     // A development build would replace itself with a release.
     if cfg!(debug_assertions) {
         return;
@@ -72,7 +76,7 @@ pub fn start(app: &AppHandle) {
     });
 }
 
-/// Looks at how the last installation went.
+/// Looks at how the last installation went. Clearing it tells the old version that this one runs.
 fn finished(app: &AppHandle) -> Result<()> {
     let store = &app.state::<App>().store;
     let Some(Attempt { version, error, .. }) = Attempt::load(store)? else {
@@ -131,24 +135,24 @@ pub fn check(app: &AppHandle) -> Result<()> {
         .map(|found| *lock(&updates.found) = found)
         .context("Cannot check for a new version");
     let at = now();
-    let since = lock(&updates.checked)
-        .as_ref()
-        .and_then(|last| last.failing_since);
-    let failing_since = result.is_err().then(|| since.unwrap_or(at));
-    let checked = Some(Checked {
+    *lock(&updates.checked) = Some(Checked {
         at,
         error: result.as_ref().err().map(|error| format!("{error:#}")),
-        failing_since,
     });
-    let saved = state.store.write(CHECKED, &checked);
-    *lock(&updates.checked) = checked;
-    let worry = match (&result, failing_since) {
-        (Err(error), Some(since)) if at - since >= WORRY => {
-            Err(anyhow::anyhow!("{error:#}. This has not worked for days"))
+    let failing = || {
+        let before: Option<i64> = state.store.read(FAILING)?;
+        let since = result.is_err().then(|| before.unwrap_or(at));
+        if since != before {
+            state.store.write(FAILING, &since)?;
         }
-        _ => saved,
+        match (&result, since) {
+            (Err(error), Some(since)) if at - since >= WORRY => {
+                bail!("{error:#}. This has not worked for days")
+            }
+            _ => Ok(()),
+        }
     };
-    state::settle(app, Area::UpdateCheck, worry);
+    state::settle(app, Area::UpdateCheck, failing());
     state::changed(app);
     result
 }
@@ -184,16 +188,21 @@ pub fn install(app: &AppHandle, asked: bool) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn remove_leftovers(_: &AppHandle) -> Result<()> {
-    Ok(())
+fn remove_leftovers(app: &AppHandle) -> Result<()> {
+    match std::fs::remove_dir_all(app.state::<App>().store.path(FOLDER)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(error).context("Cannot remove the last update's files")
+        }
+        _ => Ok(()),
+    }
 }
+
 #[cfg(target_os = "macos")]
 fn command_runs() -> Result<bool> {
     Ok(false)
 }
 #[cfg(target_os = "macos")]
-fn bundle() -> Result<std::path::PathBuf> {
+fn bundle() -> Result<PathBuf> {
     let program = scanner::cli()?;
     let bundle = program.ancestors().nth(3).filter(|bundle| {
         bundle
@@ -227,38 +236,62 @@ fn ensure_replaceable(asked: bool) -> Result<()> {
 }
 #[cfg(target_os = "macos")]
 fn replace(app: &AppHandle, update: &Update, bytes: &[u8], window: bool) -> Result<()> {
+    let store = &app.state::<App>().store;
+    let bundle = bundle()?;
+    let old = store.path(FOLDER).join("old");
+    remove_leftovers(app)?;
+    copy(&bundle, &old)?;
     update.install(bytes).context("Cannot replace the app")?;
-    let mut open = std::process::Command::new("/usr/bin/open");
-    // This one still runs, so ask for another.
-    open.arg("-n").arg(bundle()?);
-    if !window {
-        open.args(["-g", "--args", crate::BACKGROUND]);
-    }
     // The new one would otherwise hand over to this one and quit.
     tauri_plugin_single_instance::destroy(app);
-    if !open.status().is_ok_and(|status| status.success()) {
-        // Without `open` the new version starts too, only less neatly.
-        std::process::Command::new(std::env::current_exe()?)
-            .args((!window).then_some(crate::BACKGROUND))
-            .spawn()
-            .context("It is installed, but did not start. Quit LitterBox and open it again")?;
+    // This one keeps watching the drives until the new one does.
+    let started = open(&bundle, window).and_then(|mut new| {
+        update::confirm(store, &mut new)?;
+        // Only `open`, which would otherwise wait as long as the app runs.
+        new.kill()
+            .context("Cannot stop waiting for the new version")
+    });
+    if let Err(error) = started {
+        std::fs::remove_dir_all(&bundle)
+            .map_err(Into::into)
+            .and_then(|()| copy(&old, &bundle))
+            .with_context(|| {
+                format!("{error:#}. The old version could not be put back. Install LitterBox again")
+            })?;
+        return Err(error);
     }
     app.cleanup_before_exit();
     // Not `app.exit`, which would also remove what tells a second launch about the new one.
     std::process::exit(0);
 }
-
-#[cfg(windows)]
-const FOLDER: &str = "update";
-#[cfg(windows)]
-fn remove_leftovers(app: &AppHandle) -> Result<()> {
-    match std::fs::remove_dir_all(app.state::<App>().store.path(FOLDER)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(error).context("Cannot remove the last update's files")
-        }
-        _ => Ok(()),
+/// Opens another LitterBox while this one still runs. The process ends when that one does.
+#[cfg(target_os = "macos")]
+fn open(bundle: &Path, window: bool) -> Result<std::process::Child> {
+    let mut open = std::process::Command::new("/usr/bin/open");
+    open.args(["-n", "-W"]);
+    if !window {
+        open.arg("-g");
     }
+    open.arg(bundle);
+    if !window {
+        open.args(["--args", crate::BACKGROUND]);
+    }
+    open.spawn().context("Cannot start the new version")
 }
+/// Copies an app with everything its signature covers.
+#[cfg(target_os = "macos")]
+fn copy(from: &Path, to: &Path) -> Result<()> {
+    let output = std::process::Command::new("/usr/bin/ditto")
+        .args([from, to])
+        .output()
+        .context("Cannot copy the app")?;
+    if !output.status.success() {
+        let problem = String::from_utf8_lossy(&output.stderr);
+        bail!("Cannot copy the app: {}", problem.trim());
+    }
+    Ok(())
+}
+
 /// An agent may be using the command, and then it cannot be replaced.
 #[cfg(windows)]
 fn command_runs() -> Result<bool> {

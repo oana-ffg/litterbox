@@ -70,8 +70,6 @@ fn check(app: &AppHandle, levels: &mut Option<Levels>) -> Result<()> {
     state::emit(app, "space", ());
     if lock(&state.scan).is_none()
         && let Some(volume) = due(&state, &volumes, &settings)?
-        // An agent may be scanning, or an update is just finishing. Then this waits its turn.
-        && state.store.try_busy()?.is_some()
     {
         // Another drive may be waiting for its turn afterwards.
         scanner::start(app, volume, true, wake_up)?;
@@ -166,6 +164,10 @@ fn due<'v>(state: &App, volumes: &'v [Volume], settings: &Settings) -> Result<Op
         let mut tried = lock(&TRIED);
         let tried = tried.get_or_insert_default();
         if tried.get(&volume.id).is_none_or(|at| now - at >= RETRY) {
+            // An agent may be scanning, or an update is just finishing. Then this waits its turn.
+            if state.store.try_busy()?.is_none() {
+                return Ok(None);
+            }
             tried.insert(volume.id.clone(), now);
             return Ok(Some(volume));
         }
