@@ -176,7 +176,7 @@ pub(super) fn never_download() -> io::Result<()> {
 
 /// Lets everything else use the processor and the drive first, for as long as this thread runs.
 /// The same mode for a whole process also limits it to 32 MB of memory. A scan needs far more, and
-/// then hardly makes progress.
+/// then takes three times as long because of page faults.
 pub(super) fn yield_to_others() -> io::Result<()> {
     // SAFETY: changes only this thread's scheduling.
     match unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) } {
