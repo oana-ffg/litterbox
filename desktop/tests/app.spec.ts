@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Plan } from "../src/lib/api";
-import { archived, calls, change, overview, useDemo, wins } from "./demo";
+import { archived, calls, change, overview, trash, useDemo, wins } from "./demo";
 
 test("shows what uses the space and explains it", async ({ page }, info) => {
   await useDemo(page);
@@ -165,6 +165,21 @@ test("forgets a tick when the folder is no longer what was ticked", async ({ pag
     await change(page, { wins: changed });
     await expect(cache).not.toBeChecked();
   }
+});
+
+test("does not carry a tick over to a copy of the drive", async ({ page }) => {
+  const mount = "/Volumes/Archive";
+  await useDemo(page, "main", {
+    wins: [...wins, ...wins.map((win) => ({ ...win, mount }))],
+    trash: [trash[0], { ...trash[0], mount, name: "Archive" }],
+  });
+  await page.getByRole("button", { name: /^Clean up/ }).click();
+  await page.getByLabel("Trash on Macintosh HD: Today").check();
+  await page.getByLabel("Codex: Archived conversations").check();
+  await page.getByRole("button", { name: /^Archive/ }).click();
+  await expect(page.getByLabel("npm: Download cache")).toBeChecked();
+  await expect(page.getByLabel("Codex: Archived conversations")).not.toBeChecked();
+  await expect(page.getByLabel("Trash on Archive: Today")).not.toBeChecked();
 });
 
 test("ignores an old answer that comes late", async ({ page }) => {

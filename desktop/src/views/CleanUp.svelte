@@ -9,6 +9,7 @@
     groupWins,
     selectionTotals,
     tickOf,
+    trashTickOf,
     type Group,
     type Section,
     type TrashGroup,
@@ -30,7 +31,7 @@
 
   let wins = $state<Win[] | null>(null);
   let trash = $state<DriveTrash[] | null>(null);
-  /** Ticks and identities, so something new under the same name is not chosen. */
+  /** Ticks, so something new under the same name is not chosen. */
   const chosen = new SvelteSet<string>();
   const chosenTrash = new SvelteSet<string>();
   const open = new SvelteSet<string>();
@@ -74,8 +75,10 @@
     const found = await attempt(api.trash, "trash");
     if (!found || turn !== loads) return;
     trash = found;
-    const present = new Set(trash.flatMap((drive) => drive.items.map((item) => item.identity)));
-    for (const identity of chosenTrash) if (!present.has(identity)) chosenTrash.delete(identity);
+    const present = new Set(
+      trash.flatMap(({ mount, items }) => items.map((item) => trashTickOf(mount, item))),
+    );
+    for (const tick of chosenTrash) if (!present.has(tick)) chosenTrash.delete(tick);
   }
 
   /** Copies of a drive can have the same id, and different drives the same letter. */
@@ -118,7 +121,7 @@
   const totals = $derived(selectionTotals(picked));
   const pickedTrash = $derived(
     (ownTrash?.items ?? [])
-      .filter((item) => chosenTrash.has(item.identity))
+      .filter((item) => chosenTrash.has(trashTickOf(drive.mount, item)))
       .map((item) => ({ ...item, mount: drive.mount })),
   );
   /** Other drives with things an agent picked, so nobody misses them. */
@@ -144,11 +147,11 @@
   const trashSum = (group: TrashGroup) => group.items.reduce((total, item) => total + item.size, 0);
   const free = (group: Group) => group.items.filter((item) => !item.blocked);
 
-  function toggleAll(set: SvelteSet<string>, identities: string[]) {
-    const all = identities.every((identity) => set.has(identity));
-    for (const identity of identities)
-      if (all) set.delete(identity);
-      else set.add(identity);
+  function toggleAll(set: SvelteSet<string>, ticks: string[]) {
+    const all = ticks.every((tick) => set.has(tick));
+    for (const tick of ticks)
+      if (all) set.delete(tick);
+      else set.add(tick);
   }
   function toggle(set: SvelteSet<string>, key: string) {
     if (!set.delete(key)) set.add(key);
@@ -164,7 +167,7 @@
     const { items, trash } = review;
     if (!(await clear(items, trash))) return;
     for (const item of items) chosen.delete(tickOf(item));
-    for (const { identity } of trash) chosenTrash.delete(identity);
+    for (const item of trash) chosenTrash.delete(trashTickOf(item.mount, item));
   }
   const results = $derived(cleaning.results);
   const busy = $derived(cleaning.working || session.scan !== null);
@@ -174,15 +177,15 @@
   const done = $derived((results?.length ?? 0) - failed.length);
 </script>
 
-{#snippet box(set: SvelteSet<string>, identities: string[], label: string)}
-  {const picked = $derived(identities.filter((identity) => set.has(identity)).length)}
+{#snippet box(set: SvelteSet<string>, ticks: string[], label: string)}
+  {const picked = $derived(ticks.filter((tick) => set.has(tick)).length)}
   <input
     type="checkbox"
     aria-label={label}
-    checked={picked > 0 && picked === identities.length}
-    indeterminate={picked > 0 && picked < identities.length}
-    disabled={identities.length === 0 || cleaning.working}
-    onchange={() => toggleAll(set, identities)}
+    checked={picked > 0 && picked === ticks.length}
+    indeterminate={picked > 0 && picked < ticks.length}
+    disabled={ticks.length === 0 || cleaning.working}
+    onchange={() => toggleAll(set, ticks)}
   />
 {/snippet}
 
@@ -340,7 +343,7 @@
             <div class="row">
               {@render box(
                 chosenTrash,
-                group.items.map((item) => item.identity),
+                group.items.map((item) => trashTickOf(drive.mount, item)),
                 `Trash on ${drive.name}: ${group.label}`,
               )}
               <button
@@ -362,7 +365,7 @@
                   .sort((a, b) => b.size - a.size)
                   .slice(0, limit) as item (item.path)}
                   <li class="row small">
-                    {@render box(chosenTrash, [item.identity], item.name)}
+                    {@render box(chosenTrash, [trashTickOf(drive.mount, item)], item.name)}
                     <span class="grow">
                       <span>{item.name}</span>
                       {#if item.original}<span class="path">{item.original}</span>{/if}

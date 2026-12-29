@@ -157,7 +157,7 @@ export const overview: Overview = {
     },
   ],
 };
-const trash: DriveTrash[] = [
+export const trash: DriveTrash[] = [
   {
     mount: "/",
     name: "Macintosh HD",

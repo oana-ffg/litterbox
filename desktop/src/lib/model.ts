@@ -73,8 +73,14 @@ export function groupWins(wins: Win[]): Group[] {
   return [...groups.values()].sort((a, b) => sum(b.items) - sum(a.items));
 }
 
-/** What a tick stands for. It ends when the folder becomes something else or is used again. */
-export const tickOf = ({ identity, rule, recent }: Win) => `${rule} ${recent} ${identity}`;
+/**
+ * What a tick stands for. It ends when the folder becomes something else or is used again. It names
+ * the drive, because things on a copied drive can have the same identity.
+ */
+export const tickOf = ({ mount, identity, rule, recent }: Win) =>
+  `${mount} ${rule} ${recent} ${identity}`;
+export const trashTickOf = (mount: string, { identity }: { identity: string }) =>
+  `${mount} ${identity}`;
 
 const inside = (path: string, folder: string) =>
   path.startsWith(folder) && /^[\\/]/.test(path.slice(folder.length));
