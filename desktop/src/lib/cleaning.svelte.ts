@@ -25,9 +25,15 @@ async function run(action: () => Promise<Outcome[]>, folders: number) {
     moved: [],
     returned: false,
   });
-  const stop = await listen("cleared", () => cleaning.cleared++);
-  const results = (await attempt(action)) ?? null;
-  stop();
+  const results =
+    (await attempt(async () => {
+      const stop = await listen("cleared", () => cleaning.cleared++);
+      try {
+        return await action();
+      } finally {
+        stop();
+      }
+    })) ?? null;
   cleaning.results = results;
   cleaning.working = false;
   return results;

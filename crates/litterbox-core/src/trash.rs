@@ -308,6 +308,20 @@ fn purge_one(volume: &Volume, choice: &Choice) -> Result<(u64, Option<anyhow::Er
     purge_folder(volume, choice, &inspect(path)?)
 }
 
+/// Deletes a folder, if it still is the one with this identity.
+fn delete(volume: &Volume, path: &Path, own: &str) -> Result<()> {
+    ensure!(
+        identity::of(volume, path)? == own,
+        "Something else took its place"
+    );
+    Ok(fs::remove_dir_all(path)?)
+}
+
+fn is_denied(error: &anyhow::Error) -> bool {
+    let error = error.downcast_ref::<std::io::Error>();
+    error.is_some_and(|error| error.kind() == ErrorKind::PermissionDenied)
+}
+
 fn purge_folder(
     volume: &Volume,
     choice: &Choice,
@@ -319,16 +333,12 @@ fn purge_folder(
     ensure_chosen(volume, choice)?;
     let own = identity::of(volume, path)?;
     let remove = || {
-        match fs::remove_dir_all(path) {
-            Err(error) if error.kind() == ErrorKind::PermissionDenied => {
-                ensure!(
-                    identity::of(volume, path)? == own,
-                    "Something took its place"
-                );
+        match delete(volume, path, &own) {
+            Err(error) if is_denied(&error) => {
                 platform::unlock(tree)?;
-                fs::remove_dir_all(path)?;
+                delete(volume, path, &own)?;
             }
-            removed => removed?,
+            deleted => deleted?,
         }
         platform::forget(path)
     };
@@ -860,11 +870,15 @@ mod tests {
         let (volume, _, choice) = thrown_away(&mount, &store);
         let path = Path::new(&choice.path);
         let tree = inspect(path).unwrap();
+        let own = identity::of(&volume, path).unwrap();
         fs::rename(path, mount.join("taken out")).unwrap();
         fs::create_dir(path).unwrap();
         fs::write(path.join("thesis.txt"), "x").unwrap();
         let refused = purge_folder(&volume, &choice, &tree).unwrap_err();
         assert!(refused.to_string().contains("changed"), "{refused}");
+        // Before every attempt, also after unlocking the folders took a while.
+        let refused = delete(&volume, path, &own).unwrap_err();
+        assert!(refused.to_string().contains("took its place"), "{refused}");
         assert!(path.join("thesis.txt").exists());
     }
 
