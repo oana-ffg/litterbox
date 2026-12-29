@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
+    io::ErrorKind,
     path::Path,
     process::{Child, Command, Stdio},
     thread::sleep,
@@ -11,6 +12,8 @@ use std::{
 };
 
 const FILE: &str = "update.json";
+/// What an installation needs. On a Mac also the old version, until the new one runs.
+pub const FOLDER: &str = "update";
 pub const APP: &str = "litterbox-desktop.exe";
 pub const COMMAND: &str = "litterbox.exe";
 /// Quitting takes a moment.
@@ -49,6 +52,23 @@ impl Attempt {
     }
     pub fn clear(store: &Store) -> Result<()> {
         store.write(FILE, &None::<Self>)
+    }
+}
+
+/// Removes what the last installation left, unless one is still going on.
+pub fn tidy(store: &Store) -> Result<()> {
+    let busy = store.try_busy()?;
+    if busy.is_some() {
+        remove_files(store)?;
+    }
+    Ok(())
+}
+pub fn remove_files(store: &Store) -> Result<()> {
+    match fs::remove_dir_all(store.path(FOLDER)) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(error).context("Cannot remove the last update's files")
+        }
+        _ => Ok(()),
     }
 }
 
@@ -239,6 +259,23 @@ mod tests {
         replace(folder.path(), install, || Ok(())).unwrap();
         assert_eq!((&*read(APP), &*read(COMMAND)), ("new app", "new command"));
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn keeps_the_old_version_while_an_update_needs_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store {
+            folder: folder.path().into(),
+        };
+        let old = store.path(FOLDER).join("old");
+        fs::create_dir_all(&old).unwrap();
+        let installing = store.busy().unwrap();
+        tidy(&store).unwrap();
+        assert!(old.exists());
+        drop(installing);
+        tidy(&store).unwrap();
+        assert!(!store.path(FOLDER).exists());
+        tidy(&store).unwrap();
     }
 
     #[test]

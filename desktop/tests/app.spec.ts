@@ -288,6 +288,14 @@ test("offers a new version and says when it cannot look for one", async ({ page 
   await expect(page.getByText("Cannot reach GitHub")).toBeVisible();
   await change(page, { overview: { ...overview, app: { ...app, update: "0.3.0" } } });
   await expect(page.getByRole("button", { name: "Settings Update ready" })).toBeVisible();
+  const report = page.getByRole("button", { name: "Report a problem…" });
+  await change(page, { install_update: { fails: "Cannot download it" } });
   await page.getByRole("button", { name: "Update and restart" }).click();
-  expect(await calls(page, "install_update")).toHaveLength(1);
+  await expect(page.getByRole("alert")).toContainText("Cannot download it");
+  await expect(report).toBeEnabled();
+  await change(page, { install_update: "never" });
+  await page.getByRole("button", { name: "Update and restart" }).click();
+  await expect(page.getByRole("button", { name: "Installing…" })).toBeDisabled();
+  await expect(report).toBeDisabled();
+  expect(await calls(page, "install_update")).toHaveLength(2);
 });

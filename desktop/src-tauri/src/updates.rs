@@ -5,7 +5,11 @@ use crate::{
     windows,
 };
 use anyhow::{Context, Result, bail};
-use litterbox_core::{DAY, now, settings::Settings, update::Attempt};
+use litterbox_core::{
+    DAY, now,
+    settings::Settings,
+    update::{self, Attempt},
+};
 use semver::Version;
 use serde::Serialize;
 #[cfg(target_os = "macos")]
@@ -22,8 +26,6 @@ const RETRY: i64 = 3600;
 const WORRY: i64 = 3 * DAY;
 /// Since when checks fail. Kept in a file, because many computers are turned off every day.
 const FAILING: &str = "update-failing.json";
-/// What an installation needs, and the old version until the new one runs.
-const FOLDER: &str = "update";
 
 #[derive(Default)]
 pub struct Updates {
@@ -95,7 +97,7 @@ fn tick(app: &AppHandle) -> Result<()> {
         now() - last.at >= wait
     });
     if due {
-        remove_leftovers(app)?;
+        update::tidy(&state.store)?;
         // The outcome is kept with the check.
         let _ = check(app);
     }
@@ -186,15 +188,6 @@ pub fn install(app: &AppHandle, asked: bool) -> Result<()> {
     Ok(())
 }
 
-fn remove_leftovers(app: &AppHandle) -> Result<()> {
-    match std::fs::remove_dir_all(app.state::<App>().store.path(FOLDER)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(error).context("Cannot remove the last update's files")
-        }
-        _ => Ok(()),
-    }
-}
-
 #[cfg(target_os = "macos")]
 fn command_runs() -> Result<bool> {
     Ok(false)
@@ -232,20 +225,21 @@ fn ensure_replaceable() -> Result<()> {
     Ok(())
 }
 #[cfg(target_os = "macos")]
-fn replace(app: &AppHandle, update: &Update, bytes: &[u8], window: bool) -> Result<()> {
+fn replace(app: &AppHandle, new: &Update, bytes: &[u8], window: bool) -> Result<()> {
     let store = &app.state::<App>().store;
     let bundle = bundle()?;
-    let old = store.path(FOLDER).join("old");
-    remove_leftovers(app)?;
+    let old = store.path(update::FOLDER).join("old");
+    update::remove_files(store)?;
     copy(&bundle, &old)?;
-    update.install(bytes).context("Cannot replace the app")?;
+    new.install(bytes).context("Cannot replace the app")?;
     // The new one would otherwise hand over to this one and quit.
     tauri_plugin_single_instance::destroy(app);
     // This one keeps watching the drives until the new one does.
-    let started = open(&bundle, window).and_then(|mut new| {
-        litterbox_core::update::confirm(store, &mut new)?;
+    let started = open(&bundle, window).and_then(|mut opened| {
+        update::confirm(store, &mut opened)?;
         // Only `open`, which would otherwise wait as long as the app runs.
-        new.kill()
+        opened
+            .kill()
             .context("Cannot stop waiting for the new version")
     });
     if let Err(error) = started {
@@ -285,6 +279,7 @@ fn stop_others(app: &AppHandle) {
     let running = NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier);
     for other in running {
         if other.processIdentifier().cast_unsigned() != std::process::id() {
+            // Nothing survives this, and one that just ended is fine too.
             other.forceTerminate();
         }
     }
@@ -321,7 +316,7 @@ fn replace(app: &AppHandle, _: &Update, bytes: &[u8], window: bool) -> Result<()
     use std::{os::windows::process::CommandExt, process::Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let cli = scanner::cli()?;
-    let folder = app.state::<App>().store.path(FOLDER);
+    let folder = app.state::<App>().store.path(update::FOLDER);
     let save = || -> std::io::Result<_> {
         std::fs::create_dir_all(&folder)?;
         let (helper, setup) = (folder.join("finish-update.exe"), folder.join("setup.exe"));
