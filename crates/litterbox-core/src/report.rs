@@ -365,8 +365,8 @@ impl Builder<'_> {
             while at != 0 {
                 let item = &mut self.items[at];
                 if !matches!(item.clear, None | Some(Clear::Trash))
-                    && let (Some(top), Some(rule)) = (item.dir, catalog.rule(&item.rule))
-                    && may_be_work(rule, tree, top, dir as u32)
+                    && let Some(rule) = catalog.rule(&item.rule)
+                    && may_be_work(rule, tree, dir as u32)
                 {
                     let place = familiar(&tree.path(dir as u32));
                     item.only_explain(&format!(
@@ -789,12 +789,11 @@ pub(crate) mod tests {
             ("Users/me/.npm/_cacache/content", GB, NODE, 0),
             ("Users/me/.cargo/registry", GB, GIT, 0),
             ("Users/me/.cache/uv/project", GB, CARGO | GIT, 0),
-            ("Users/me/go/pkg/mod/cache/vcs/1f", GB, BARE_GIT, 0),
             ("Users/me/Library/Caches/pip/vcs/1f", GB, BARE_GIT, 0),
         ];
         let view = view("/", &folders, &mac());
         let offered = |path: &str| view.item(path).unwrap().suggested;
-        assert!(offered("/Users/me/.npm/_cacache") && offered("/Users/me/go/pkg/mod"));
+        assert!(offered("/Users/me/.npm/_cacache"));
         for kept in [".cargo/registry", ".cache/uv", "Library/Caches/pip"] {
             assert!(!offered(&format!("/Users/me/{kept}")), "{kept}");
         }

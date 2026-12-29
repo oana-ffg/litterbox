@@ -397,7 +397,7 @@ fn must_stay(
         if item.clear == Some(Clear::Trash) {
             return None;
         }
-        if may_be_work(rule, tree, 0, dir) {
+        if may_be_work(rule, tree, dir) {
             return Some((dir, "may hold somebody's work"));
         }
         known
@@ -406,11 +406,10 @@ fn must_stay(
     })
 }
 
-/// Whether a folder in an item could be something that its owner did not make. `top` is the folder
-/// of the item.
-pub(crate) fn may_be_work(rule: &Rule, tree: &Tree, top: u32, dir: u32) -> bool {
+/// Whether a folder in an item with this rule could be something that its owner did not make.
+pub(crate) fn may_be_work(rule: &Rule, tree: &Tree, dir: u32) -> bool {
     let found = tree.dirs[dir as usize].markers;
-    if found & markers::BARE_GIT == markers::BARE_GIT && !is_mirror(rule, tree, top, dir) {
+    if markers::is_repository(found & !markers::GIT) {
         return true;
     }
     // Downloaded packages are full of project files.
@@ -421,20 +420,6 @@ pub(crate) fn may_be_work(rule: &Rule, tree: &Tree, top: u32, dir: u32) -> bool 
             markers::REPOSITORY
         };
     work != 0 && (work != markers::GIT || !is_placeholder(&tree.path(dir)))
-}
-
-fn is_mirror(rule: &Rule, tree: &Tree, top: u32, dir: u32) -> bool {
-    let Some(mirrors) = &rule.mirrors else {
-        return false;
-    };
-    let mut at = tree.dirs[dir as usize].parent;
-    for name in mirrors.rsplit('/') {
-        if at == top || *tree.dirs[at as usize].name != *name {
-            return false;
-        }
-        at = tree.dirs[at as usize].parent;
-    }
-    at == top && dir != top
 }
 
 /// uv puts an empty `.git` file in its cache, so that other tools do not look further up.
@@ -694,6 +679,7 @@ mod tests {
                 path.join("inner/file"),
             ),
             ("Pictures/Old.photoslibrary", path.join("inner")),
+            ("Pictures/New.photoslibrary/database", path.join("inner")),
         ] {
             let link = home.join(link);
             fs::create_dir_all(link.parent().unwrap()).unwrap();

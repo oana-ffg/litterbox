@@ -145,6 +145,9 @@ pub mod markers {
         ("refs", true, 1 << 14),
     ];
     pub const REPOSITORY: u16 = GIT | OTHER_REPOSITORY;
+    pub fn is_repository(found: u16) -> bool {
+        found & REPOSITORY != 0 || found & BARE_GIT == BARE_GIT
+    }
     /// Someone's work, never just build output.
     pub const PROJECT: u16 = REPOSITORY | CARGO | NODE | DOTNET | SWIFT | OTHER_PROJECT;
 
@@ -604,12 +607,15 @@ impl Tree {
         path
     }
 
-    /// Drops folders smaller than `smallest`, which stay part of their parent's size.
+    /// Drops folders smaller than `smallest`, which stay part of their parent's size. Repositories
+    /// stay, because nothing around them can be cleared.
     pub fn prune(self, smallest: u64) -> Tree {
         let mut keep: Vec<bool> = self
             .dirs
             .iter()
-            .map(|dir| dir.size >= smallest || dir.gap.is_some())
+            .map(|dir| {
+                dir.size >= smallest || dir.gap.is_some() || markers::is_repository(dir.markers)
+            })
             .collect();
         keep[0] = true;
         for index in (1..keep.len()).rev() {
@@ -777,9 +783,11 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         write(&temp.path().join("big/inner/file"), 20);
         write(&temp.path().join("small/file"), 1);
+        write(&temp.path().join("cache/repository/.git/HEAD"), 1);
         let tree = scan_all(temp.path()).prune(4 * MB);
-        assert_eq!(megabytes(tree.dirs[0].size), 21);
+        assert_eq!(megabytes(tree.dirs[0].size), 22);
         assert!(tree.dirs.iter().all(|dir| *dir.name != *"small"));
+        assert_eq!(child(&tree, "repository").markers, markers::GIT);
         assert_eq!(
             tree.path(tree.files[0].dir),
             temp.path().join("big").join("inner")

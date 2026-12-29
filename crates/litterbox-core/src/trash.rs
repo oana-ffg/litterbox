@@ -529,7 +529,7 @@ fn is_item_path(path: &str) -> bool {
     names.split('\\').count() >= least
         && names
             .split('\\')
-            .all(|name| !["", ".", ".."].contains(&name))
+            .all(|name| !["", ".", ".."].contains(&name) && !name.contains('/'))
 }
 
 /// What [`parse_details`] reads, in the layout of Windows 10 and later.
@@ -687,6 +687,7 @@ mod tests {
             r"\\?\UNC\server",
             r"\\?\UNC\server\share",
             r"C:\folder\..",
+            r"C:\folder/..",
             r"\\server\share",
             r"C:\",
             r"C:\a\",

@@ -78,8 +78,6 @@ pub struct Rule {
     #[serde(default)]
     pub running: Vec<String>,
     pub quiet_days: Option<u32>,
-    /// Where in it the owner keeps Git repositories without a working copy, which it only downloaded.
-    pub mirrors: Option<String>,
 }
 
 impl Rule {
@@ -280,9 +278,10 @@ impl Catalog {
     /// there, so it does not belong to whatever it is in now. Fails when it cannot look everywhere.
     pub(crate) fn moved(&self, places: &Places) -> Result<Vec<PathBuf>> {
         let mut moved = Vec::new();
-        // Nobody moves what the system manages, and parts of that are closed to everyone.
+        // Nobody moves these, and parts of them are closed to everyone.
+        let system = |rule: &Rule| rule.os.is_some() && rule.safety == Safety::System;
         for rule in &self.rules {
-            let Some(path) = rule.place(places).filter(|_| rule.safety != Safety::System) else {
+            let Some(path) = rule.place(places).filter(|_| !system(rule)) else {
                 continue;
             };
             let mut names = places.split(&path);
