@@ -282,10 +282,6 @@ pub fn never_download() -> Result<()> {
 
 pub fn scan(options: &Options, progress: &Progress) -> Result<Tree> {
     never_download()?;
-    // Not on macOS: its lower disk priorities stop almost completely while anything else uses the
-    // drive (2 instead of 1,000 folders per second), so a scan would not end.
-    #[cfg(windows)]
-    platform::set_priority(options.background).context("Cannot set the scan's disk priority")?;
     let cores = std::thread::available_parallelism().map_or(4, usize::from);
     let threads = if options.background {
         2
@@ -296,6 +292,16 @@ pub fn scan(options: &Options, progress: &Progress) -> Result<Tree> {
         .num_threads(threads)
         .thread_name(|index| format!("scan-{index}"))
         .build()?;
+    // Not on macOS: its lower disk priorities stop almost completely while anything else uses the
+    // drive (2 instead of 1,000 folders per second), so a scan would not end.
+    #[cfg(windows)]
+    if options.background {
+        let lowered: io::Result<()> = pool
+            .broadcast(|_| platform::yield_to_others())
+            .into_iter()
+            .collect();
+        lowered.context("Cannot lower the scan's priority")?;
+    }
     let place = place_of(options.root)
         .with_context(|| format!("Cannot read {}", options.root.display()))?;
     let walk = Walk {

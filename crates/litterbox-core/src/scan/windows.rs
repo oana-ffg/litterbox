@@ -16,10 +16,7 @@ use windows_sys::Win32::{
         FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         FileIdBothDirectoryInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
     },
-    System::Threading::{
-        GetCurrentProcess, PROCESS_MODE_BACKGROUND_BEGIN, PROCESS_MODE_BACKGROUND_END,
-        SetPriorityClass,
-    },
+    System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN},
 };
 
 const BUFFER: usize = 256 * 1024;
@@ -177,23 +174,13 @@ pub(super) fn never_download() -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn set_priority(background: bool) -> io::Result<()> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    // Windows rejects entering or leaving background mode twice.
-    static BACKGROUND: AtomicBool = AtomicBool::new(false);
-    if BACKGROUND.swap(background, Ordering::SeqCst) == background {
-        return Ok(());
+/// Lets everything else use the processor and the drive first, for as long as this thread runs.
+/// The same mode for a whole process also limits it to 32 MB of memory. A scan needs far more, and
+/// then takes three times as long because of page faults.
+pub(super) fn yield_to_others() -> io::Result<()> {
+    // SAFETY: changes only this thread's scheduling.
+    match unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
     }
-    let mode = if background {
-        PROCESS_MODE_BACKGROUND_BEGIN
-    } else {
-        PROCESS_MODE_BACKGROUND_END
-    };
-    // SAFETY: changes only this process's scheduling class.
-    if unsafe { SetPriorityClass(GetCurrentProcess(), mode) } == 0 {
-        let error = io::Error::last_os_error();
-        BACKGROUND.store(!background, Ordering::SeqCst);
-        return Err(error);
-    }
-    Ok(())
 }
