@@ -37,12 +37,17 @@ pub struct Report {
     diagnostics: Option<String>,
 }
 
-pub fn details(app: &AppHandle) -> Result<Details> {
-    // The restart would take a report along that could not be sent.
+/// The restart after an update would take a report along that could not be sent.
+fn ensure_staying(app: &AppHandle) -> Result<()> {
     ensure!(
         !updates::status(app).installing,
         "LitterBox is updating and restarts in a moment. Report the problem after that"
     );
+    Ok(())
+}
+
+pub fn details(app: &AppHandle) -> Result<Details> {
+    ensure_staying(app)?;
     Ok(Details {
         version: app.package_info().version.to_string(),
         system: litterbox_core::system(),
@@ -137,6 +142,7 @@ pub fn sending() -> bool {
 }
 
 pub fn send(app: &AppHandle, report: &Report) -> Result<()> {
+    ensure_staying(app)?;
     let mut wait = try_hold().context("LitterBox is updating. Send the report afterwards")?;
     if let Some(left) = wait.and_then(|until| until.checked_duration_since(Instant::now())) {
         bail!("The report was not sent. {}", later(left.as_secs()));
