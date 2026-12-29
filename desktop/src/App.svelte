@@ -111,7 +111,7 @@
     <!-- The restart after an update would take a report along that could not be sent. -->
     <button
       class="plain page"
-      disabled={session.updating === "installing"}
+      disabled={session.overview?.app.installing}
       onclick={() => reporting?.open()}
     >
       Report a problem…

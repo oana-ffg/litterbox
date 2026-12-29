@@ -57,6 +57,8 @@ export interface AppStatus {
   version: string;
   /** A newer version that can be installed. */
   update: string | null;
+  /** Someone asked for it, and a restart follows. */
+  installing: boolean;
   checked: { at: number; error: string | null } | null;
 }
 /** What a report says about the app and the computer. */

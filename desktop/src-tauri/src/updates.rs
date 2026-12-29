@@ -14,7 +14,13 @@ use semver::Version;
 use serde::Serialize;
 #[cfg(target_os = "macos")]
 use std::path::{Path, PathBuf};
-use std::{sync::Mutex, time::Duration};
+use std::{
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
@@ -31,6 +37,7 @@ const FAILING: &str = "update-failing.json";
 pub struct Updates {
     found: Mutex<Option<Update>>,
     checked: Mutex<Option<Checked>>,
+    installing: AtomicBool,
 }
 
 #[derive(Clone, Serialize)]
@@ -43,6 +50,8 @@ pub struct Status {
     version: String,
     /// A newer version that can be installed.
     update: Option<String>,
+    /// Someone asked for it, and a restart follows. Windows may open and close meanwhile.
+    installing: bool,
     checked: Option<Checked>,
 }
 
@@ -53,6 +62,7 @@ pub fn status(app: &AppHandle) -> Status {
         update: lock(&updates.found)
             .as_ref()
             .map(|update| update.version.clone()),
+        installing: updates.installing.load(Ordering::Relaxed),
         checked: lock(&updates.checked).clone(),
     }
 }
@@ -155,9 +165,22 @@ pub fn check(app: &AppHandle) -> Result<()> {
     result
 }
 
+/// Installs the new version because someone asked for it.
+pub fn install_now(app: &AppHandle) -> Result<()> {
+    let installing = |now| {
+        let updates = &app.state::<App>().updates;
+        updates.installing.store(now, Ordering::Relaxed);
+        state::changed(app);
+    };
+    installing(true);
+    let result = install(app, true);
+    installing(false);
+    result
+}
+
 /// Installs the version that was found, and starts it. `asked` means that a person is waiting for it,
 /// so its window opens too.
-pub fn install(app: &AppHandle, asked: bool) -> Result<()> {
+fn install(app: &AppHandle, asked: bool) -> Result<()> {
     let state = app.state::<App>();
     let update = lock(&state.updates.found)
         .clone()

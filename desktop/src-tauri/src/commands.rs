@@ -503,7 +503,7 @@ pub async fn check_for_update(app: AppHandle) -> Answer<()> {
 /// Installs the new version and starts it.
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Answer<()> {
-    work(move || updates::install(&app, true)).await
+    work(move || updates::install_now(&app)).await
 }
 
 #[tauri::command]

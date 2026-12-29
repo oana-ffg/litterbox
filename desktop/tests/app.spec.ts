@@ -283,7 +283,7 @@ test("offers a new version and says when it cannot look for one", async ({ page 
   await expect(page.getByText("is the newest version, checked 2 hours ago")).toBeVisible();
   await page.getByRole("button", { name: "Check for updates" }).click();
   expect(await calls(page, "check_for_update")).toHaveLength(1);
-  const app = { version: "0.2.0", update: null, checked: { at: 0, error: "Cannot reach GitHub" } };
+  const app = { ...overview.app, checked: { at: 0, error: "Cannot reach GitHub" } };
   await change(page, { overview: { ...overview, app } });
   await expect(page.getByText("Cannot reach GitHub")).toBeVisible();
   await change(page, { overview: { ...overview, app: { ...app, update: "0.3.0" } } });
@@ -293,9 +293,10 @@ test("offers a new version and says when it cannot look for one", async ({ page 
   await page.getByRole("button", { name: "Update and restart" }).click();
   await expect(page.getByRole("alert")).toContainText("Cannot download it");
   await expect(report).toBeEnabled();
-  await change(page, { install_update: "never" });
-  await page.getByRole("button", { name: "Update and restart" }).click();
+  expect(await calls(page, "install_update")).toHaveLength(1);
+  // Also in a window that opens during the installation.
+  const installing = { ...overview, app: { ...app, update: "0.3.0", installing: true } };
+  await change(page, { overview: installing });
   await expect(page.getByRole("button", { name: "Installing…" })).toBeDisabled();
   await expect(report).toBeDisabled();
-  expect(await calls(page, "install_update")).toHaveLength(2);
 });

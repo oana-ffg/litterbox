@@ -22,10 +22,11 @@
   const setLevel = (index: number, value: number) =>
     save(() => ({ warn_at: levels.map((level, at) => (at === index ? value : level)) }));
   const app = $derived(session.overview?.app);
+  let updating = $state(false);
   async function update() {
-    session.updating = app?.update ? "installing" : "checking";
+    updating = true;
     await attempt(app?.update ? api.installUpdate : api.checkForUpdate);
-    session.updating = null;
+    updating = false;
   }
   const AGENTS = [
     { id: "copy", label: "Copy the question", what: "Paste it into any agent." },
@@ -190,10 +191,10 @@
             {/if}
           </span>
         </span>
-        <button disabled={session.updating !== null} onclick={update}>
-          {#if session.updating === "installing"}
+        <button disabled={updating || app.installing} onclick={update}>
+          {#if app.installing}
             Installing…
-          {:else if session.updating === "checking"}
+          {:else if updating && !app.update}
             Checking…
           {:else}
             {app.update ? "Update and restart" : "Check for updates"}
