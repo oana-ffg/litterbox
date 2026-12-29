@@ -38,6 +38,7 @@ jobs:
       - run: npm run tauri -- build --bundles ${{ runner.os == 'macOS' && 'app' || 'nsis' }}
         working-directory: desktop
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked -p litterbox-desktop
       - run: npm run test:ui
         working-directory: desktop
       - uses: actions/upload-artifact@v7
@@ -46,3 +47,10 @@ jobs:
           name: interface-${{ runner.os }}
           path: desktop/test-results
           if-no-files-found: ignore
+      # scripts/release.py signs and publishes this very file.
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows' && github.event_name == 'push'
+        with:
+          name: installer-Windows
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error

@@ -164,6 +164,10 @@ fn due<'v>(state: &App, volumes: &'v [Volume], settings: &Settings) -> Result<Op
         let mut tried = lock(&TRIED);
         let tried = tried.get_or_insert_default();
         if tried.get(&volume.id).is_none_or(|at| now - at >= RETRY) {
+            // An agent may be scanning, or an update is just finishing. Then this waits its turn.
+            if state.store.try_busy()?.is_none() {
+                return Ok(None);
+            }
             tried.insert(volume.id.clone(), now);
             return Ok(Some(volume));
         }

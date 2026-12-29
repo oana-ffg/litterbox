@@ -65,7 +65,8 @@ ul {
 }
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -140,4 +141,15 @@ input[type="radio"] {
   padding: 40px 20px;
   text-align: center;
   color: var(--soft);
+}
+dialog {
+  width: 440px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+}
+dialog::backdrop {
+  background: rgb(0 0 0 / 35%);
 }

@@ -4,9 +4,11 @@ mod commands;
 mod login;
 mod monitor;
 mod notify;
+mod reports;
 mod scanner;
 mod state;
 mod tray;
+mod updates;
 mod windows;
 
 use litterbox_core::store::Store;
@@ -26,6 +28,7 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init());
     #[cfg(windows)]
     let builder = builder.plugin(
@@ -69,14 +72,28 @@ fn main() {
             commands::open_main,
             commands::resize_panel,
             commands::dismiss_problem,
+            commands::check_for_update,
+            commands::install_update,
+            commands::report_details,
+            commands::send_report,
+            commands::copy_text,
+            commands::open_issues,
         ])
         .build(tauri::generate_context!())
         .expect("LitterBox could not start")
         .run(|app, event| match event {
+            // Everything started, so an update may say that it worked.
+            RunEvent::Ready => updates::start(app),
             // Closing the window keeps the app in the tray. Quit passes an exit code.
             RunEvent::ExitRequested {
                 code: None, api, ..
             } => api.prevent_exit(),
+            // The form would be gone before it is known whether the report arrived.
+            RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::CloseRequested { api, .. },
+                ..
+            } if label == windows::MAIN && reports::sending() => api.prevent_close(),
             RunEvent::WindowEvent {
                 label,
                 event: WindowEvent::Destroyed,

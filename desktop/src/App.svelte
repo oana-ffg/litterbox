@@ -2,6 +2,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { onMount } from "svelte";
   import DriveMeter from "./components/DriveMeter.svelte";
+  import ReportProblem from "./components/ReportProblem.svelte";
   import ScanProgress from "./components/ScanProgress.svelte";
   import { api } from "./lib/api";
   import { size } from "./lib/format";
@@ -19,6 +20,7 @@
   let place = $state("");
   let folder = $state("");
   let preselect = $state<string[] | null>(null);
+  let reporting = $state<ReportProblem | null>(null);
 
   const drives = $derived(session.overview?.drives ?? []);
   const mount = $derived(
@@ -79,6 +81,9 @@
           onclick={() => show(entry.id)}
         >
           {entry.label}
+          {#if entry.id === "settings" && session.overview?.app.update}
+            <span class="soft">Update ready</span>
+          {/if}
           {#if entry.id === "clean" && drive?.ready}
             <span class="soft number">{size(drive.ready)}</span>
           {/if}
@@ -103,6 +108,7 @@
       {/each}
     </div>
     <div class="scan"><ScanProgress /></div>
+    <button class="plain page" onclick={() => reporting?.open()}>Report a problem…</button>
   </aside>
 
   <main>
@@ -146,6 +152,7 @@
       {/if}
     {/if}
   </main>
+  <ReportProblem bind:this={reporting} />
   {#if session.notice}<div class="notice" role="status">{session.notice}</div>{/if}
 </div>
 

@@ -1,4 +1,5 @@
 //! What the app knows while it runs.
+use crate::updates::Updates;
 use anyhow::{Context, Result};
 use litterbox_core::{
     report::{Knowledge, View},
@@ -47,6 +48,8 @@ pub enum Area {
     Monitor,
     Notification,
     Scan,
+    Update,
+    UpdateCheck,
     Window,
 }
 
@@ -55,6 +58,7 @@ pub struct App {
     explained: Mutex<HashMap<String, Arc<Explained>>>,
     pub scan: Mutex<Option<RunningScan>>,
     pub problems: Mutex<BTreeMap<Area, String>>,
+    pub updates: Updates,
     /// Wakes the monitor early.
     pub wake: Sender<()>,
 }
@@ -70,6 +74,7 @@ impl App {
             explained: Mutex::default(),
             scan: Mutex::default(),
             problems: Mutex::default(),
+            updates: Updates::default(),
             wake,
         }
     }

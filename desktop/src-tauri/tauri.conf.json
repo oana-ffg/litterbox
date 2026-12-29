@@ -34,5 +34,12 @@
       "minimumSystemVersion": "13.0",
       "signingIdentity": "-"
     }
+  },
+  "plugins": {
+    "updater": {
+      "requireSignedVersion": true,
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERCNUY5RkYzN0Q2MTMyNEEKUldSS01tRjk4NTlmMngreUlvdHhteENOcjVEWTBQbldhQUN6ZlFERU90N2tPZWpTeklRWEdtYisK",
+      "endpoints": ["https://github.com/oana-ffg/litterbox/releases/latest/download/latest.json"]
+    }
   }
 }

@@ -13,6 +13,8 @@ export const session = $state({
   /** What went wrong, by area. Only a success in the same area clears it. */
   errors: {} as Partial<Record<ErrorArea, string>>,
   notice: "",
+  /** Looking for a new version, or installing it. */
+  updating: false,
 });
 
 /** Runs something and shows its error, if any, at the top of the window. */

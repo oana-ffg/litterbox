@@ -181,3 +181,12 @@ export function mountOf(path: string, mounts: string[]): string | undefined {
     .filter((mount) => path === mount || inside(path, mount.replace(/[\\/]$/, "")))
     .sort((a, b) => b.length - a.length)[0];
 }
+
+/** A random number in the usual notation. The app's pages cannot use `crypto.randomUUID`. */
+export function newId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+}
