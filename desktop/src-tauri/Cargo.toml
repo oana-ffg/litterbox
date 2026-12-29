@@ -27,6 +27,7 @@ tauri-plugin-updater = { version = "2.14", default-features = false, features = 
 libc = "0.2"
 block2 = "0.6"
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSRunningApplication", "libc"] }
 objc2-core-services = { version = "0.3", default-features = false, features = ["std", "AE", "AEDataModel"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSError", "NSString", "objc2-core-services"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "SMErrors", "objc2", "objc2-foundation"] }

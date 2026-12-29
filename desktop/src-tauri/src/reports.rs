@@ -9,8 +9,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     fmt::Write,
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    sync::{Mutex, MutexGuard, TryLockError},
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager};
 
@@ -109,20 +109,57 @@ struct Refusal {
     retry_after_seconds: Option<u64>,
 }
 
-static SENDING: AtomicBool = AtomicBool::new(false);
+/// One report at a time, and none while an update replaces the app. Holds when the service wants to
+/// hear from this computer again.
+static DELIVERY: Mutex<Option<Instant>> = Mutex::new(None);
 
+/// Waits for a report that is on its way, and keeps others back.
+pub fn hold() -> MutexGuard<'static, Option<Instant>> {
+    lock(&DELIVERY)
+}
+fn try_hold() -> Option<MutexGuard<'static, Option<Instant>>> {
+    match DELIVERY.try_lock() {
+        Ok(held) => Some(held),
+        Err(TryLockError::Poisoned(held)) => Some(held.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
 pub fn sending() -> bool {
-    SENDING.load(Ordering::Relaxed)
+    try_hold().is_none()
 }
 
 pub fn send(app: &AppHandle, report: &Report) -> Result<()> {
-    SENDING.store(true, Ordering::Relaxed);
-    let result = deliver(app, report);
-    SENDING.store(false, Ordering::Relaxed);
-    result
+    let mut wait = try_hold().context("LitterBox is updating. Send the report afterwards")?;
+    if let Some(left) = wait.and_then(|until| until.checked_duration_since(Instant::now())) {
+        bail!("The report was not sent. {}", later(left.as_secs()));
+    }
+    let sent = deliver(app, report)?;
+    let Err((status, refusal)) = sent else {
+        return Ok(());
+    };
+    let mut text = format!("The report was not sent ({status})");
+    if !refusal.message.is_empty() {
+        text += &format!(": {}", refusal.message);
+    }
+    // This only holds for the same report, so another one may go right away.
+    if refusal.error != "duplicate_report"
+        && let Some(seconds) = refusal.retry_after_seconds
+    {
+        *wait = Instant::now().checked_add(Duration::from_secs(seconds));
+        text += &format!(" {}", later(seconds));
+    }
+    bail!(text)
 }
 
-fn deliver(app: &AppHandle, report: &Report) -> Result<()> {
+fn later(seconds: u64) -> String {
+    match seconds.div_ceil(60) {
+        0 | 1 => "Try again in a minute.".into(),
+        minutes => format!("Try again in {minutes} minutes."),
+    }
+}
+
+/// `Err` inside when the service answered and did not take the report.
+fn deliver(app: &AppHandle, report: &Report) -> Result<Result<(), (StatusCode, Refusal)>> {
     let client = Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -138,7 +175,7 @@ fn deliver(app: &AppHandle, report: &Report) -> Result<()> {
             .context("Cannot reach the report service. Try again later")?;
         let status = answer.status();
         if !status.is_success() {
-            return Err(refused(status, &answer.json().unwrap_or_default()));
+            return Ok(Err((status, answer.json().unwrap_or_default())));
         }
         let Challenge { token, difficulty } = answer
             .json()
@@ -160,27 +197,16 @@ fn deliver(app: &AppHandle, report: &Report) -> Result<()> {
             .send()
             .context("It is not certain that the report arrived. Send it again; it arrives once")?;
         if answer.status().is_success() {
-            return Ok(());
+            return Ok(Ok(()));
         }
         let status = answer.status();
         // Something in between may answer with a page instead.
         refusal = answer.json().unwrap_or_default();
         if refusal.error != "invalid_challenge" {
-            return Err(refused(status, &refusal));
+            return Ok(Err((status, refusal)));
         }
     }
-    Err(refused(StatusCode::BAD_REQUEST, &refusal))
-}
-
-fn refused(status: StatusCode, refusal: &Refusal) -> anyhow::Error {
-    let mut text = format!("The report was not sent ({status})");
-    if !refusal.message.is_empty() {
-        text += &format!(": {}", refusal.message);
-    }
-    if let Some(seconds) = refusal.retry_after_seconds {
-        text += &format!(" Try again in {} minutes.", seconds.div_ceil(60));
-    }
-    anyhow::anyhow!(text)
+    Ok(Err((StatusCode::BAD_REQUEST, refusal)))
 }
 
 /// Finds a number that makes the hash start with enough zero bits. It takes a computer a moment, and

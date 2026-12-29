@@ -136,18 +136,19 @@ pub fn confirm(store: &Store, new: &mut Child) -> Result<()> {
     result
 }
 
-/// Starts the version that ran before, which does not have to confirm anything.
+/// Starts the version that ran before, which does not have to confirm anything. Watching the drives
+/// comes first, because a window may fail and take its app along.
 fn restart(app: &Path, window: bool) -> Result<()> {
-    let mut old = start(app, window)?;
+    let mut old = start(app, false)?;
     sleep(Duration::from_secs(5));
-    match old.try_wait()? {
-        Some(status) if !status.success() => {
-            // The window may be what fails, and warnings about a full drive do not need it.
-            ensure!(window, "LitterBox stopped ({status})");
-            restart(app, false)
-        }
-        _ => Ok(()),
+    if let Some(status) = old.try_wait()? {
+        ensure!(status.success(), "LitterBox stopped ({status})");
     }
+    if window {
+        // This only asks the running one to open it.
+        start(app, true)?;
+    }
+    Ok(())
 }
 
 /// A failed installation can leave one new and one old program, so the old ones are put back.

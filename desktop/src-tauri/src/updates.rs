@@ -1,15 +1,11 @@
 //! Keeps the app up to date with the signed releases on GitHub.
 use crate::{
-    scanner,
+    reports, scanner,
     state::{self, App, Area, lock},
     windows,
 };
 use anyhow::{Context, Result, bail};
-use litterbox_core::{
-    DAY, now,
-    settings::Settings,
-    update::{self, Attempt},
-};
+use litterbox_core::{DAY, now, settings::Settings, update::Attempt};
 use semver::Version;
 use serde::Serialize;
 #[cfg(target_os = "macos")]
@@ -166,6 +162,8 @@ pub fn install(app: &AppHandle, asked: bool) -> Result<()> {
         .context("There is no new version")?;
     // This also checks the signature.
     let bytes = tauri::async_runtime::block_on(update.download(|_, _| {}, || {}));
+    // This waits for a report that is on its way.
+    let _reports = reports::hold();
     // Nothing may scan or clear while the programs are replaced.
     let _busy = if asked {
         state.store.busy()?
@@ -178,7 +176,7 @@ pub fn install(app: &AppHandle, asked: bool) -> Result<()> {
     };
     Attempt::start(&state.store, &update.version)?;
     let result = bytes.context("Cannot download it").and_then(|bytes| {
-        ensure_replaceable(asked)?;
+        ensure_replaceable()?;
         replace(app, &update, &bytes, asked)
     });
     if let Err(error) = result {
@@ -213,20 +211,19 @@ fn bundle() -> Result<PathBuf> {
         .context("LitterBox does not run from its app")?
         .to_path_buf())
 }
-/// The updater asks for an administrator's password when it may not replace the app. That would be
-/// a surprise unless a person just asked for the update.
+/// The updater could ask for an administrator's password, but putting the old version back could not.
 #[cfg(target_os = "macos")]
-fn ensure_replaceable(asked: bool) -> Result<()> {
+fn ensure_replaceable() -> Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let bundle = bundle()?;
     let folder = bundle.parent().context("The app is in no folder")?;
     for path in [folder, &bundle] {
         let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
         // SAFETY: the name ends with a zero byte and outlives the call.
-        if !asked && unsafe { libc::access(name.as_ptr(), libc::W_OK) } != 0 {
+        if unsafe { libc::access(name.as_ptr(), libc::W_OK) } != 0 {
             return Err(std::io::Error::last_os_error()).with_context(|| {
                 format!(
-                    "{} cannot be changed. Move LitterBox to Applications, or update it in its settings",
+                    "This account cannot change {}. Download the new version from GitHub",
                     path.display()
                 )
             });
@@ -246,12 +243,13 @@ fn replace(app: &AppHandle, update: &Update, bytes: &[u8], window: bool) -> Resu
     tauri_plugin_single_instance::destroy(app);
     // This one keeps watching the drives until the new one does.
     let started = open(&bundle, window).and_then(|mut new| {
-        update::confirm(store, &mut new)?;
+        litterbox_core::update::confirm(store, &mut new)?;
         // Only `open`, which would otherwise wait as long as the app runs.
         new.kill()
             .context("Cannot stop waiting for the new version")
     });
     if let Err(error) = started {
+        stop_others(app);
         std::fs::remove_dir_all(&bundle)
             .map_err(Into::into)
             .and_then(|()| copy(&old, &bundle))
@@ -278,6 +276,19 @@ fn open(bundle: &Path, window: bool) -> Result<std::process::Child> {
     }
     open.spawn().context("Cannot start the new version")
 }
+/// A new version that hangs could otherwise wake up later and run next to this one.
+#[cfg(target_os = "macos")]
+fn stop_others(app: &AppHandle) {
+    use objc2_app_kit::NSRunningApplication;
+    use objc2_foundation::NSString;
+    let identifier = NSString::from_str(&app.config().identifier);
+    let running = NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier);
+    for other in running {
+        if other.processIdentifier().cast_unsigned() != std::process::id() {
+            other.forceTerminate();
+        }
+    }
+}
 /// Copies an app with everything its signature covers.
 #[cfg(target_os = "macos")]
 fn copy(from: &Path, to: &Path) -> Result<()> {
@@ -298,7 +309,7 @@ fn command_runs() -> Result<bool> {
     litterbox_core::update::runs(&scanner::cli()?)
 }
 #[cfg(windows)]
-fn ensure_replaceable(_: bool) -> Result<()> {
+fn ensure_replaceable() -> Result<()> {
     if command_runs()? {
         bail!("The litterbox command is in use");
     }
