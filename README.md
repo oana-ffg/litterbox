@@ -51,9 +51,9 @@ What LitterBox learns about your drives stays on your computer, in
 `~/Library/Application Support/LitterBox` or `%APPDATA%\LitterBox`. There is no tracking. It uses the
 network for two things:
 
-- **Updates.** Once a day it asks GitHub for the newest release, and installs it while the app is closed
-  and idle. It only accepts updates signed with LitterBox's own key. "Update automatically" in the
-  settings turns this off.
+- **Updates.** When it starts and then once a day it asks GitHub for the newest release, and installs it
+  while the app is closed and idle. It only accepts updates signed with LitterBox's own key. "Update
+  automatically" in the settings turns this off.
 - **Reports, only when you send one.** "Report a problem" shows everything it is about to send: what you
   wrote, your email if you gave one, and the versions of LitterBox and your system. Diagnostics are off
   until you tick them. They hold sizes, settings and error numbers, but no folders or names. The
