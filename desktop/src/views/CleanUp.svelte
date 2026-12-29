@@ -1,15 +1,12 @@
 <script lang="ts">
-  import { listen } from "@tauri-apps/api/event";
-  import { onMount } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import ItemDetails from "../components/ItemDetails.svelte";
-  import { api, type DriveTrash, type Outcome, type Win } from "../lib/api";
+  import { api, type DriveTrash, type Win } from "../lib/api";
+  import { cleaning, clear, putBack } from "../lib/cleaning.svelte";
   import { age, count, size } from "../lib/format";
   import {
     groupTrash,
     groupWins,
-    movedToTrash,
-    plans,
     selectionTotals,
     tickOf,
     type Group,
@@ -41,14 +38,6 @@
   let dialog = $state<HTMLDialogElement | null>(null);
   /** What the dialog asks about. Agents and scans can change the list behind it. */
   let review = $state<{ items: Win[]; trash: TrashPick[] } | null>(null);
-  let working = $state(false);
-  /** How many folders are being moved to the Trash, and how many of them were. */
-  let moving = $state(0);
-  let cleared = $state(0);
-  let results = $state<Outcome[] | null>(null);
-  /** What the last clearing moved to the Trash, until it is emptied or put back. */
-  let moved = $state<TrashPick[]>([]);
-  let returned = $state(false);
   let unknown = $state<string[]>([]);
   /** Selections survive a reload, but a first load or a new request sets them. */
   let applied: string[] | null | undefined;
@@ -87,11 +76,6 @@
     void load();
     void loadTrash();
   });
-  onMount(() => {
-    const listening = listen("cleared", () => cleared++);
-    return () => void listening.then((stop) => stop());
-  });
-
   const SECTIONS: { id: Section; title: string; what: string }[] = [
     {
       id: "ready",
@@ -149,32 +133,16 @@
     review = { items: $state.snapshot(items) as Win[], trash: $state.snapshot(trash) };
     dialog?.showModal();
   }
-  async function run(action: () => Promise<Outcome[]>, folders = 0) {
-    working = true;
-    moving = folders;
-    cleared = 0;
-    results = null;
-    moved = [];
-    returned = false;
-    results = (await attempt(action)) ?? null;
-    working = false;
-  }
-  async function putBack(trash: TrashPick[]) {
-    const plan = plans([], $state.snapshot(trash));
-    await run(() => api.putBack(plan));
-    returned = results !== null;
-  }
-  async function clear() {
+  async function confirm() {
     dialog?.close();
     if (!review) return;
     const { items, trash } = review;
-    await run(() => api.clear(plans(items, trash)), selectionTotals(items).count);
-    if (results) {
-      moved = movedToTrash(results, items);
-      for (const item of items) chosen.delete(tickOf(item));
-      for (const { identity } of trash) chosenTrash.delete(identity);
-    }
+    if (!(await clear(items, trash))) return;
+    for (const item of items) chosen.delete(tickOf(item));
+    for (const { identity } of trash) chosenTrash.delete(identity);
   }
+  const results = $derived(cleaning.results);
+  const busy = $derived(cleaning.working || session.scan !== null);
   const failed = $derived(results?.filter((result) => result.error) ?? []);
   const freed = $derived(results?.reduce((sum, result) => sum + result.freed, 0) ?? 0);
   const trashed = $derived(results?.reduce((sum, result) => sum + result.trashed, 0) ?? 0);
@@ -188,7 +156,7 @@
     aria-label={label}
     checked={picked > 0 && picked === identities.length}
     indeterminate={picked > 0 && picked < identities.length}
-    disabled={identities.length === 0 || working}
+    disabled={identities.length === 0 || cleaning.working}
     onchange={() => toggleAll(set, identities)}
   />
 {/snippet}
@@ -201,7 +169,7 @@
 
 {#if results}
   <div class="card result" role="status">
-    {#if returned && done}
+    {#if cleaning.returned && done}
       <strong>Put back {count(done, "thing")}.</strong>
     {:else if freed || (done && !trashed)}
       <strong>Freed {size(freed)}.</strong>
@@ -210,18 +178,16 @@
       <strong>Moved {size(trashed)} to the Trash.</strong>
       <span>It uses space until you empty it. If something is missing now, put it back.</span>
     {/if}
-    {#if moved.length}
+    {#if cleaning.moved.length}
+      {const left = $derived(total(cleaning.moved))}
+      {#if left < trashed}
+        <span>These buttons are for {size(left)} of it. The rest is listed below.</span>
+      {/if}
       <div class="buttons">
-        <button
-          class="primary"
-          disabled={working || session.scan !== null}
-          onclick={() => ask([], moved)}
-        >
+        <button class="primary" disabled={busy} onclick={() => ask([], cleaning.moved)}>
           Empty these now…
         </button>
-        <button disabled={working || session.scan !== null} onclick={() => putBack(moved)}>
-          Put back
-        </button>
+        <button disabled={busy} onclick={() => putBack(cleaning.moved)}> Put back </button>
       </div>
     {/if}
     {#if failed.length}
@@ -232,7 +198,7 @@
         {/each}
       </ul>
     {/if}
-    <button class="link" onclick={() => (results = null)}>Close</button>
+    <button class="link" onclick={() => (cleaning.results = null)}>Close</button>
   </div>
 {/if}
 {#if preselect}
@@ -371,7 +337,7 @@
                         {#if item.original}
                           <button
                             class="link"
-                            disabled={working || session.scan !== null}
+                            disabled={busy}
                             aria-label={`Put back ${item.name}`}
                             onclick={() => putBack([{ ...item, mount: drive.mount }])}
                           >
@@ -402,9 +368,11 @@
   </section>
 
   <footer class="card">
-    {#if working}
+    {#if cleaning.working}
       <span role="status">
-        {moving > 1 ? `Moving ${Math.min(cleared + 1, moving)} of ${moving}…` : "Working…"}
+        {cleaning.moving > 1
+          ? `Moving ${Math.min(cleaning.cleared + 1, cleaning.moving)} of ${cleaning.moving}…`
+          : "Working…"}
       </span>
     {:else}
       <span>
@@ -418,7 +386,7 @@
     {#if session.scan}<span class="soft">Available when the scan is done</span>{/if}
     <button
       class="primary"
-      disabled={working || session.scan !== null || (chosen.size === 0 && chosenTrash.size === 0)}
+      disabled={busy || (chosen.size === 0 && chosenTrash.size === 0)}
       onclick={() => ask(picked, pickedTrash)}
     >
       Clear…
@@ -444,7 +412,7 @@
   </ul>
   <div class="buttons">
     <button onclick={() => dialog?.close()}>Cancel</button>
-    <button class="primary" onclick={clear}>{verb}</button>
+    <button class="primary" onclick={confirm}>{verb}</button>
   </div>
 </dialog>
 

@@ -305,19 +305,35 @@ fn purge_one(volume: &Volume, choice: &Choice) -> Result<(u64, Option<anyhow::Er
         fs::remove_file(path)?;
         return Ok((freeable, platform::forget(path).err()));
     }
-    let tree = inspect(path)?;
+    purge_folder(volume, choice, &inspect(path)?)
+}
+
+fn purge_folder(
+    volume: &Volume,
+    choice: &Choice,
+    tree: &scan::Tree,
+) -> Result<(u64, Option<anyhow::Error>)> {
+    let path = Path::new(&choice.path);
     let size = tree.dirs[0].freeable;
-    // From here on, a failure must not look as if nothing happened.
-    let result = fs::remove_dir_all(path)
-        .or_else(|error| {
-            if error.kind() != ErrorKind::PermissionDenied {
-                return Err(error);
+    // Looking through a big folder takes a while.
+    ensure_chosen(volume, choice)?;
+    let own = identity::of(volume, path)?;
+    let remove = || {
+        match fs::remove_dir_all(path) {
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+                ensure!(
+                    identity::of(volume, path)? == own,
+                    "Something took its place"
+                );
+                platform::unlock(tree)?;
+                fs::remove_dir_all(path)?;
             }
-            platform::unlock(&tree)?;
-            fs::remove_dir_all(path)
-        })
-        .context("Cannot delete everything in it")
-        .and_then(|()| platform::forget(path));
+            removed => removed?,
+        }
+        platform::forget(path)
+    };
+    // From here on, a failure must not look as if nothing happened.
+    let result = remove().context("Cannot delete everything in it");
     let left = match fs::symlink_metadata(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => 0,
         // What cannot be measured is not counted as freed.
@@ -831,6 +847,25 @@ mod tests {
         assert!(outcomes[2].error.is_none() && outcomes[2].freed >= 100_000);
         assert!(mount.join("outside").exists() && trash.join("other").exists());
         assert!(!trash.join("folder").exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn leaves_a_folder_that_took_the_name_meanwhile() {
+        let temp = tempfile::tempdir().unwrap();
+        let mount = temp.path().canonicalize().unwrap();
+        let store = Store {
+            folder: mount.clone(),
+        };
+        let (volume, _, choice) = thrown_away(&mount, &store);
+        let path = Path::new(&choice.path);
+        let tree = inspect(path).unwrap();
+        fs::rename(path, mount.join("taken out")).unwrap();
+        fs::create_dir(path).unwrap();
+        fs::write(path.join("thesis.txt"), "x").unwrap();
+        let refused = purge_folder(&volume, &choice, &tree).unwrap_err();
+        assert!(refused.to_string().contains("changed"), "{refused}");
+        assert!(path.join("thesis.txt").exists());
     }
 
     #[cfg(target_os = "macos")]

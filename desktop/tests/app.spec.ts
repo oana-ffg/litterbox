@@ -67,6 +67,9 @@ test("empties or puts back what it just cleared, and nothing else", async ({ pag
 
   await page.getByLabel("Code projects: Rust build output").first().check();
   await clear();
+  // The result waits while somebody looks at another page.
+  await page.getByRole("button", { name: "Overview" }).click();
+  await page.getByRole("button", { name: /^Clean up/ }).click();
   await page.getByRole("button", { name: "Empty these now…" }).click();
   await dialog.getByRole("button", { name: "Delete 31.2 GB for good" }).click();
   await expect.poll(async () => (await calls(page, "clear")).at(-1)).toEqual({ plans: [moved] });

@@ -250,7 +250,11 @@ pub fn outcomes(outcomes: &[Outcome]) {
     let trashed = outcomes.iter().map(|outcome| outcome.trashed).sum();
     println!("{} moved to the Trash.", human(trashed));
     if trashed > 0 {
-        println!("It uses space until the Trash is emptied. The app can put it back.");
+        let known = outcomes.iter().filter(|outcome| outcome.trash.is_some());
+        println!(
+            "It uses space until the Trash is emptied. The app can put back {}.",
+            human(known.map(|outcome| outcome.trashed).sum())
+        );
     }
 }
 
