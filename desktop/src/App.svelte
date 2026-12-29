@@ -108,14 +108,7 @@
       {/each}
     </div>
     <div class="scan"><ScanProgress /></div>
-    <!-- The restart after an update would take a report along that could not be sent. -->
-    <button
-      class="plain page"
-      disabled={session.overview?.app.installing}
-      onclick={() => reporting?.open()}
-    >
-      Report a problem…
-    </button>
+    <button class="plain page" onclick={() => reporting?.open()}>Report a problem…</button>
   </aside>
 
   <main>

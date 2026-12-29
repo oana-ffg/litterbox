@@ -1,6 +1,9 @@
 //! Sends the problems people report to the developer, and nothing they did not see first.
 //! The service is described in the protocol of `firefun-issue-intake`.
-use crate::state::{App, lock};
+use crate::{
+    state::{App, lock},
+    updates,
+};
 use anyhow::{Context, Result, bail, ensure};
 use litterbox_core::{human, now, places, settings::Settings, volumes};
 use reqwest::{StatusCode, blocking::Client};
@@ -35,6 +38,11 @@ pub struct Report {
 }
 
 pub fn details(app: &AppHandle) -> Result<Details> {
+    // The restart would take a report along that could not be sent.
+    ensure!(
+        !updates::status(app).installing,
+        "LitterBox is updating and restarts in a moment. Report the problem after that"
+    );
     Ok(Details {
         version: app.package_info().version.to_string(),
         system: litterbox_core::system(),

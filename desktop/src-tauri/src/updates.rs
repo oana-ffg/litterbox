@@ -51,7 +51,7 @@ pub struct Status {
     /// A newer version that can be installed.
     update: Option<String>,
     /// Someone asked for it, and a restart follows. Windows may open and close meanwhile.
-    installing: bool,
+    pub installing: bool,
     checked: Option<Checked>,
 }
 

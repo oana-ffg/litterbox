@@ -288,15 +288,25 @@ test("offers a new version and says when it cannot look for one", async ({ page 
   await expect(page.getByText("Cannot reach GitHub")).toBeVisible();
   await change(page, { overview: { ...overview, app: { ...app, update: "0.3.0" } } });
   await expect(page.getByRole("button", { name: "Settings Update ready" })).toBeVisible();
-  const report = page.getByRole("button", { name: "Report a problem…" });
   await change(page, { install_update: { fails: "Cannot download it" } });
   await page.getByRole("button", { name: "Update and restart" }).click();
   await expect(page.getByRole("alert")).toContainText("Cannot download it");
-  await expect(report).toBeEnabled();
   expect(await calls(page, "install_update")).toHaveLength(1);
-  // Also in a window that opens during the installation.
+  // A window can also open during the installation.
   const installing = { ...overview, app: { ...app, update: "0.3.0", installing: true } };
   await change(page, { overview: installing });
   await expect(page.getByRole("button", { name: "Installing…" })).toBeDisabled();
-  await expect(report).toBeDisabled();
+});
+
+test("takes no reports while the app updates", async ({ page }) => {
+  // The window may not know about the update yet, but the app does.
+  await useDemo(page, "main", {
+    overview: { fails: "Cannot list the drives" },
+    report_details: { fails: "LitterBox is updating" },
+  });
+  await page.getByRole("button", { name: "Report a problem…" }).click();
+  const form = page.getByRole("dialog");
+  await expect(form.getByRole("alert")).toContainText("LitterBox is updating");
+  await form.getByLabel("What happened").fill("The numbers are wrong.");
+  await expect(form.getByRole("button", { name: "Send" })).toBeDisabled();
 });

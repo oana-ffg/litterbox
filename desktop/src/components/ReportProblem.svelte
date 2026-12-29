@@ -13,7 +13,9 @@
   /** The same report keeps its number, so sending it again cannot make it arrive twice. */
   const ids: Record<string, string> = {};
 
-  const about = $derived(`LitterBox ${details?.version ?? ""} on ${details?.system ?? ""}`);
+  const about = $derived(
+    details ? `LitterBox ${details.version} on ${details.system}` : "LitterBox",
+  );
   /** Everything that is sent, as it is sent. */
   const contents = $derived(
     [
@@ -28,6 +30,8 @@
 
   export async function open() {
     error = "";
+    // Without them nothing can be sent, and the app keeps them back while it updates.
+    details = null;
     dialog?.showModal();
     try {
       details = await api.reportDetails();
