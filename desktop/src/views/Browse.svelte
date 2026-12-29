@@ -17,7 +17,7 @@
     });
   });
   const crumbs = $derived(breadcrumbs(path, drive.mount, drive.name));
-  const largest = $derived(found?.entries[0]?.size ?? 1);
+  const largest = $derived(Math.max(found?.entries[0]?.size ?? 0, 1));
 </script>
 
 <nav aria-label="Folder">

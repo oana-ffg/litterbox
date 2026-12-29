@@ -707,7 +707,7 @@ mod tests {
             fs::set_permissions(closed, fs::Permissions::from_mode(mode)).unwrap();
             let reason = refusal(&cache, &[]);
             fs::set_permissions(closed, fs::Permissions::from_mode(0o755)).unwrap();
-            assert!(reason.contains("cannot look"), "{reason}");
+            assert!(reason.contains("no permission to open it"), "{reason}");
         }
         assert!(path.join("inner/file").exists());
     }

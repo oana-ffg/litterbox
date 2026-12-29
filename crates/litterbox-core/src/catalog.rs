@@ -570,13 +570,16 @@ fn reachable<T>(result: io::Result<T>, path: &Path) -> Result<Option<T>> {
     match error.kind() {
         NotADirectory | NotFound => Ok(None),
         PermissionDenied => {
-            let hint = if cfg!(target_os = "macos") {
-                ". Give LitterBox Full Disk Access in System Settings"
+            // macOS has another error for its privacy settings than for the permissions of a folder.
+            const EPERM: i32 = 1;
+            let private = cfg!(target_os = "macos") && error.raw_os_error() == Some(EPERM);
+            let hint = if private {
+                "Give LitterBox Full Disk Access in System Settings"
             } else {
-                ""
+                "Your account has no permission to open it"
             };
             bail!(
-                "LitterBox cannot look for moved folders in {}{hint}",
+                "LitterBox cannot look for moved folders in {}. {hint}",
                 path.display()
             )
         }
