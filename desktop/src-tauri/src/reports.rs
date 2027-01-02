@@ -172,19 +172,48 @@ fn later(seconds: u64) -> String {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OwnerTokenLookup {
+    Absent,
+    Present(String),
+    Failed,
+}
+
 /// `Err` inside when the service answered and did not take the report.
 fn deliver(app: &AppHandle, report: &Report) -> Result<Result<(), (StatusCode, Refusal)>> {
+    let version = app.package_info().version.to_string();
+    deliver_to(SERVICE, true, &version, report, read_os_owner_token())
+}
+
+fn deliver_to(
+    base: &str,
+    https_only: bool,
+    version: &str,
+    report: &Report,
+    owner_token: OwnerTokenLookup,
+) -> Result<Result<(), (StatusCode, Refusal)>> {
     let client = Client::builder()
-        .https_only(true)
+        .https_only(https_only)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .build()?;
-    let version = app.package_info().version.to_string();
     let mut refusal = Refusal::default();
+    let bearer = match owner_token {
+        OwnerTokenLookup::Absent => None,
+        OwnerTokenLookup::Present(raw) => {
+            let Some(token) = validate_owner_token(&raw) else {
+                bail!("Could not read the local reporter token from the system credential store");
+            };
+            Some(format!("Bearer {token}"))
+        }
+        OwnerTokenLookup::Failed => {
+            bail!("Could not read the local reporter token from the system credential store");
+        }
+    };
     // The service may reject a challenge that got too old, and a new one is free.
     for _ in 0..2 {
         let answer = client
-            .get(format!("{SERVICE}/challenge"))
+            .get(format!("{base}/challenge"))
             .send()
             .context("Cannot reach the report service. Try again later")?;
         let status = answer.status();
@@ -194,8 +223,11 @@ fn deliver(app: &AppHandle, report: &Report) -> Result<Result<(), (StatusCode, R
         let Challenge { token, difficulty } = answer
             .json()
             .context("The report service gave an unexpected answer. Try again later")?;
-        let answer = client
-            .post(format!("{SERVICE}/reports"))
+        let mut request = client.post(format!("{base}/reports"));
+        if let Some(auth) = &bearer {
+            request = request.header(reqwest::header::AUTHORIZATION, auth);
+        }
+        let answer = request
             .json(&json!({
                 "reportId": report.id,
                 "challengeNonce": solve(&token, difficulty)?,
@@ -221,6 +253,163 @@ fn deliver(app: &AppHandle, report: &Report) -> Result<Result<(), (StatusCode, R
         }
     }
     Ok(Err((StatusCode::BAD_REQUEST, refusal)))
+}
+
+fn validate_owner_token(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_end_matches(['\r', '\n']);
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn read_os_owner_token() -> OwnerTokenLookup {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let Ok(mut child) = Command::new("/usr/bin/security")
+        .args([
+            "find-generic-password",
+            "-s",
+            "com.firefungames.issue-intake",
+            "-a",
+            "owner-token",
+            "-w",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return OwnerTokenLookup::Failed;
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.code() == Some(44) {
+                    return OwnerTokenLookup::Absent;
+                }
+                if !status.success() {
+                    return OwnerTokenLookup::Failed;
+                }
+                let mut buf = Vec::new();
+                if let Some(mut out) = child.stdout.take()
+                    && out.read_to_end(&mut buf).is_err()
+                {
+                    return OwnerTokenLookup::Failed;
+                }
+                let Ok(text) = String::from_utf8(buf) else {
+                    return OwnerTokenLookup::Failed;
+                };
+                return match validate_owner_token(&text) {
+                    Some(token) => OwnerTokenLookup::Present(token),
+                    None => OwnerTokenLookup::Failed,
+                };
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return OwnerTokenLookup::Failed;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return OwnerTokenLookup::Failed,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn read_os_owner_token() -> OwnerTokenLookup {
+    #[repr(C)]
+    struct CredentialW {
+        flags: u32,
+        cred_type: u32,
+        target_name: *mut u16,
+        comment: *mut u16,
+        last_written: [u32; 2],
+        credential_blob_size: u32,
+        credential_blob: *mut u8,
+        persist: u32,
+        attribute_count: u32,
+        attributes: *mut std::ffi::c_void,
+        target_alias: *mut u16,
+        user_name: *mut u16,
+    }
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn CredReadW(
+            target_name: *const u16,
+            cred_type: u32,
+            flags: u32,
+            credential: *mut *mut CredentialW,
+        ) -> i32;
+        fn CredFree(buffer: *mut std::ffi::c_void);
+    }
+    let target: Vec<u16> = "com.firefungames.issue-intake"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut ptr: *mut CredentialW = std::ptr::null_mut();
+    if unsafe { CredReadW(target.as_ptr(), 1, 0, &mut ptr) } == 0 {
+        return if std::io::Error::last_os_error().raw_os_error() == Some(1168) {
+            OwnerTokenLookup::Absent
+        } else {
+            OwnerTokenLookup::Failed
+        };
+    }
+    if ptr.is_null() {
+        return OwnerTokenLookup::Failed;
+    }
+    let mut bytes = unsafe {
+        let cred = &*ptr;
+        let size = cred.credential_blob_size as usize;
+        let data = if cred.credential_blob.is_null() || size == 0 || size > 4096 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(cred.credential_blob, size).to_vec()
+        };
+        CredFree(ptr.cast());
+        data
+    };
+    let result = decode_windows_token_bytes(&bytes);
+    bytes.fill(0);
+    match result {
+        Some(token) => OwnerTokenLookup::Present(token),
+        None => OwnerTokenLookup::Failed,
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn read_os_owner_token() -> OwnerTokenLookup {
+    OwnerTokenLookup::Absent
+}
+
+#[cfg(any(windows, test))]
+fn decode_windows_token_bytes(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if bytes.len().is_multiple_of(2) {
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
+            .collect();
+        if let Ok(text) = String::from_utf16(&units)
+            && let Some(valid) = validate_owner_token(&text)
+        {
+            return Some(valid);
+        }
+    }
+    if !bytes.contains(&0)
+        && let Ok(text) = std::str::from_utf8(bytes)
+    {
+        return validate_owner_token(text);
+    }
+    None
 }
 
 /// Finds a number that makes the hash start with enough zero bits. It takes a computer a moment, and
@@ -262,5 +451,79 @@ mod tests {
         let hash = Sha256::digest(format!("token:{nonce}"));
         assert!(hash[0] == 0 && hash[1] < 16, "{hash:?}");
         assert!(solve("token", 25).is_err());
+    }
+
+    #[test]
+    fn attaches_owner_token_only_to_report_post_and_validates_format() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut captured = Vec::new();
+            let challenge_body = "{\"token\":\"t\",\"difficulty\":0}";
+            let receipt_body = "{\"ok\":true,\"reportId\":\"id\"}";
+            let replies = [
+                format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{challenge_body}",
+                    challenge_body.len()
+                ),
+                format!(
+                    "HTTP/1.1 201 Created\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{receipt_body}",
+                    receipt_body.len()
+                ),
+            ];
+            for reply in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                captured.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                stream.write_all(reply.as_bytes()).unwrap();
+            }
+            captured
+        });
+        let report = Report {
+            id: "11111111-1111-4111-8111-111111111111".into(),
+            message: "Test".into(),
+            reply_to: String::new(),
+            diagnostics: None,
+        };
+        let res = deliver_to(
+            &format!("http://{addr}/v1"),
+            false,
+            "0.2.0",
+            &report,
+            OwnerTokenLookup::Present("litter_owner_tok\n".into()),
+        )
+        .unwrap();
+        assert!(res.is_ok());
+        let seen = server.join().unwrap();
+        assert!(!seen[0].to_ascii_lowercase().contains("authorization:"));
+        assert!(
+            seen[1]
+                .to_ascii_lowercase()
+                .contains("authorization: bearer litter_owner_tok\r\n")
+        );
+
+        // Credential lookup failure must abort before any network request.
+        let cred_err = deliver_to(
+            "http://127.0.0.1:0/v1",
+            false,
+            "0.2.0",
+            &report,
+            OwnerTokenLookup::Failed,
+        )
+        .err()
+        .expect("expected credential error");
+        assert!(cred_err.to_string().contains("system credential store"));
+        assert_eq!(validate_owner_token("bad token"), None);
+        let utf16: Vec<u8> = "win_tok"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(
+            decode_windows_token_bytes(&utf16).as_deref(),
+            Some("win_tok")
+        );
     }
 }
